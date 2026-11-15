@@ -1,0 +1,310 @@
+@import "tailwindcss";
+
+/*
+ * Tracebase design tokens (see ../../DESIGN.md).
+ * Defined once here and consumed through Tailwind utilities. Default Tailwind
+ * colors, radii and font sizes are cleared so nothing outside the system slips in.
+ *
+ * Kit contract: login, onboarding, /app, legal and 404 pages are styled only
+ * with bg, surface, line, muted, fg, accent, on-accent, danger, font-sans,
+ * font-mono, rounded-sm/md and text-xs..3xl. Keep those names working.
+ */
+@theme {
+  --color-*: initial;
+  /* Canvas and surfaces: near-black with a cold cast, so the photographs
+     (which are true black) dissolve into the page. */
+  --color-bg: #060709;
+  --color-surface: #0c0e11;
+  --color-raised: #121519;
+  --color-line: #1f2329;
+  --color-line-strong: #30353d;
+  /* Text. muted 6.6:1 and dim 4.8:1 on bg. */
+  --color-fg: #eceef1;
+  --color-muted: #8f96a0;
+  --color-dim: #767d88;
+  /* One accent: ice blue, the colour of the light in the photographs. */
+  --color-accent: #8ad8ff;
+  --color-on-accent: #03131c;
+  /* Verdict semantics only. Never decoration. */
+  --color-pass: #4fd58a;
+  --color-fail: #ff665c;
+  --color-danger: var(--color-fail);
+
+  --radius-*: initial;
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 20px;
+
+  /* Type scale. xs..3xl are the kit contract; 2xs is app-window chrome. */
+  --text-*: initial;
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: 1rem;
+  --text-xs: 0.75rem;
+  --text-xs--line-height: 1rem;
+  --text-sm: 0.875rem;
+  --text-sm--line-height: 1.25rem;
+  --text-base: 1rem;
+  --text-base--line-height: 1.5rem;
+  --text-lg: 1.25rem;
+  --text-lg--line-height: 1.75rem;
+  --text-xl: 1.75rem;
+  --text-xl--line-height: 2.25rem;
+  --text-2xl: 2.5rem;
+  --text-2xl--line-height: 3rem;
+  --text-3xl: 3.5rem;
+  --text-3xl--line-height: 3.75rem;
+
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+
+  /* Load choreography. Delay comes from --d on the element. */
+  --animate-rise: rise 900ms var(--ease-out-expo) var(--d, 0ms) both;
+  --animate-draw: draw 900ms var(--ease-out-expo) var(--d, 0ms) both;
+  --animate-fade: fade 600ms ease-out var(--d, 0ms) both;
+
+  @keyframes rise {
+    from {
+      opacity: 0;
+      transform: translateY(16px);
+    }
+  }
+  @keyframes draw {
+    from {
+      transform: scaleX(0);
+    }
+  }
+  @keyframes fade {
+    from {
+      opacity: 0;
+    }
+  }
+}
+
+/* One vertical rhythm for every page band. */
+@utility section-y {
+  padding-block: 5rem;
+  @media (min-width: 640px) {
+    padding-block: 7rem;
+  }
+  @media (min-width: 1024px) {
+    padding-block: 8rem;
+  }
+}
+
+@theme inline {
+  --font-sans: var(--font-host-grotesk), ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-host-grotesk), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, "SFMono-Regular", monospace;
+}
+
+@layer base {
+  html {
+    color-scheme: dark;
+    scrollbar-color: var(--color-line-strong) var(--color-bg);
+    scroll-padding-top: 5rem;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    background-color: var(--color-bg);
+    color: var(--color-fg);
+  }
+
+  ::selection {
+    background-color: color-mix(in srgb, var(--color-accent) 30%, transparent);
+    color: var(--color-fg);
+  }
+
+  p,
+  li,
+  dd,
+  figcaption,
+  caption {
+    text-wrap: pretty;
+  }
+
+  /* Recorded values line up in columns. */
+  .font-mono {
+    font-variant-numeric: tabular-nums;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 3px;
+  }
+}
+
+@layer components {
+  /* Display voice: Host Grotesk, light weight, tight tracking, two-tone. */
+  .display {
+    font-family: var(--font-display);
+    font-weight: 400;
+    letter-spacing: -0.045em;
+    line-height: 1.02;
+    text-wrap: balance;
+  }
+  .display .tone {
+    color: var(--color-dim);
+  }
+
+  /* Mono micro-label above a section title: a command, not an eyebrow chip. */
+  .cmd {
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    line-height: 1rem;
+    color: var(--color-dim);
+    font-variant-numeric: tabular-nums;
+  }
+  .cmd::before {
+    content: "$ ";
+    color: var(--color-accent);
+  }
+
+  /* Hairline dashed rails that frame the content column on every section. */
+  .rails {
+    position: relative;
+  }
+  @media (min-width: 48rem) {
+    .rails::before,
+    .rails::after {
+      content: "";
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: 1px;
+      background-image: linear-gradient(to bottom, var(--color-line) 50%, transparent 50%);
+      background-size: 1px 6px;
+      pointer-events: none;
+    }
+    .rails::before {
+      left: 0;
+    }
+    .rails::after {
+      right: 0;
+    }
+  }
+
+  /* Crosshair where a section rule meets a rail. */
+  .cross {
+    position: absolute;
+    top: -5px;
+    width: 9px;
+    height: 9px;
+    z-index: 1;
+    display: none;
+    background:
+      linear-gradient(var(--color-line-strong), var(--color-line-strong)) center / 9px 1px no-repeat,
+      linear-gradient(var(--color-line-strong), var(--color-line-strong)) center / 1px 9px no-repeat,
+      var(--color-bg);
+  }
+  @media (min-width: 48rem) {
+    .cross {
+      display: block;
+    }
+  }
+
+  /* The product window: one soft, offset shadow and a lit top edge. */
+  .window {
+    background-color: var(--color-surface);
+    border: 1px solid var(--color-line);
+    box-shadow:
+      inset 0 1px 0 0 rgb(255 255 255 / 0.05),
+      0 40px 80px -24px rgb(0 0 0 / 0.9),
+      0 12px 24px -12px rgb(0 0 0 / 0.7);
+  }
+
+  /* Faint engineering grid behind the hero, fading out from the top centre. */
+  .grid-bg {
+    background-image:
+      linear-gradient(to right, var(--color-line) 1px, transparent 1px),
+      linear-gradient(to bottom, var(--color-line) 1px, transparent 1px);
+    background-size: 64px 64px;
+    background-position: center top;
+    mask-image: radial-gradient(ellipse 70% 60% at 50% 0%, black 0%, transparent 75%);
+    opacity: 0.55;
+  }
+}
+
+/*
+ * Motion. Everything is CSS; defaults are the final state, so reduced-motion
+ * and unsupported browsers just see the finished page.
+ */
+@media (prefers-reduced-motion: no-preference) {
+  /* A highlight travels along the horizon line: a span being recorded. */
+  .trace-pulse {
+    animation: travel 7s cubic-bezier(0.4, 0, 0.2, 1) 1.6s infinite;
+  }
+  @keyframes travel {
+    0% {
+      transform: translateX(-30vw);
+      opacity: 0;
+    }
+    12% {
+      opacity: 1;
+    }
+    70% {
+      opacity: 1;
+    }
+    85%,
+    100% {
+      transform: translateX(110vw);
+      opacity: 0;
+    }
+  }
+
+  @supports (animation-timeline: view()) {
+    /* Sections focus in as they enter the viewport. */
+    .reveal {
+      animation: reveal linear both;
+      animation-timeline: view();
+      animation-range: entry 0% entry 30%;
+    }
+    @keyframes reveal {
+      from {
+        opacity: 0;
+        transform: translateY(12px);
+      }
+    }
+
+    /* The loop's rail fills with light as you read down it. */
+    .rail-fill {
+      transform-origin: top;
+      animation: rail-fill linear both;
+      animation-timeline: view();
+      animation-range: cover 15% cover 60%;
+    }
+    @keyframes rail-fill {
+      from {
+        transform: scaleY(0);
+      }
+    }
+
+    /* Status meters and eval cells sweep in left to right. */
+    .sweep {
+      animation: sweep linear both;
+      animation-timeline: view();
+      animation-range: entry 80px entry 420px;
+    }
+    @keyframes sweep {
+      from {
+        clip-path: inset(0 100% 0 0);
+      }
+      to {
+        clip-path: inset(0 0 0 0);
+      }
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+  .trace-pulse {
+    display: none;
+  }
+}
