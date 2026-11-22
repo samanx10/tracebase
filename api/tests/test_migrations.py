@@ -1,0 +1,211 @@
+"""Schema tests against a real Postgres: the constraints are the point, so no mocks.
+
+Each test session creates a throwaway database next to the dev one and drops it
+afterwards. Skips (instead of failing) when Postgres isn't running.
+"""
+
+import uuid
+from collections.abc import Iterator
+from datetime import UTC, datetime
+
+import psycopg
+import pytest
+from psycopg import errors
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
+
+from app.config import get_settings
+from app.migrate import migrate, pending
+
+
+def _admin_url() -> str:
+    return make_conninfo(get_settings().database_url, dbname="postgres")
+
+
+@pytest.fixture(scope="module")
+def db_url() -> Iterator[str]:
+    name = f"tracebase_test_{uuid.uuid4().hex[:8]}"
+    try:
+        admin = psycopg.connect(_admin_url(), autocommit=True, connect_timeout=10)
+    except psycopg.OperationalError as exc:
+        pytest.skip(f"Postgres unreachable ({exc}). Run: docker compose up -d --wait")
+    with admin:
+        admin.execute(f'CREATE DATABASE "{name}"')
+    url = make_conninfo(get_settings().database_url, dbname=name)
+    try:
+        yield url
+    finally:
+        with psycopg.connect(_admin_url(), autocommit=True) as admin:
+            admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+
+
+@pytest.fixture(scope="module")
+def migrated(db_url: str) -> str:
+    migrate(db_url)
+    return db_url
+
+
+@pytest.fixture
+def conn(migrated: str) -> Iterator[psycopg.Connection]:
+    # Every test runs in a transaction that is rolled back, so tests can't see each other.
+    with psycopg.connect(migrated) as c:
+        yield c
+        c.rollback()
+
+
+def seed_agent(conn: psycopg.Connection, project: str = "prj_a") -> tuple[str, str]:
+    """An agent with its live v1, inserted the way the API will: both in one transaction."""
+    agent_id, version_id = f"agt_{uuid.uuid4().hex[:8]}", f"ver_{uuid.uuid4().hex[:8]}"
+    conn.execute(
+        "INSERT INTO agents (id, project_id, slug, name, live_version_id, created_by)"
+        " VALUES (%s, %s, %s, 'IT triage', %s, 'user_1')",
+        (agent_id, project, f"it-triage-{agent_id[-4:]}", version_id),
+    )
+    conn.execute(
+        "INSERT INTO agent_versions (id, agent_id, number, system_prompt, model, tools,"
+        " max_steps, content_hash, created_by)"
+        " VALUES (%s, %s, 1, 'You triage IT tickets.', 'fake-triage', '{search_runbooks}', 6,"
+        " 'abc', 'user_1')",
+        (version_id, agent_id),
+    )
+    return agent_id, version_id
+
+
+def seed_run(conn: psycopg.Connection, agent_id: str, version_id: str) -> str:
+    run_id = f"run_{uuid.uuid4().hex[:8]}"
+    conn.execute(
+        "INSERT INTO runs (id, project_id, agent_id, version_id, input, created_by)"
+        " VALUES (%s, 'prj_a', %s, %s, '{\"ticket\": \"VPN down\"}', 'user_1')",
+        (run_id, agent_id, version_id),
+    )
+    return run_id
+
+
+def test_migrations_apply_once_and_are_recorded(db_url: str):
+    first = migrate(db_url)
+    second = migrate(db_url)
+    assert "001_core" in first or first == []  # module fixture may have applied it already
+    assert second == []
+    with psycopg.connect(db_url) as c:
+        assert pending(c) == []
+        tables = {
+            r[0]
+            for r in c.execute(
+                "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'"
+            )
+        }
+    assert {"agents", "agent_versions", "runs", "spans", "schema_migrations"} <= tables
+
+
+def test_agent_and_live_version_insert_in_one_transaction(conn):
+    agent_id, version_id = seed_agent(conn)
+    row = conn.execute("SELECT live_version_id FROM agents WHERE id = %s", (agent_id,)).fetchone()
+    assert row == (version_id,)
+
+
+def test_live_pointer_must_reference_a_real_version(conn):
+    conn.execute(
+        "INSERT INTO agents (id, project_id, slug, name, live_version_id, created_by)"
+        " VALUES ('agt_x', 'prj_a', 'orphan', 'Orphan', 'ver_missing', 'user_1')"
+    )
+    # Deferred FK: checked at commit, not at insert.
+    with pytest.raises(errors.ForeignKeyViolation):
+        conn.commit()
+
+
+def test_version_numbers_are_unique_per_agent(conn):
+    agent_id, _ = seed_agent(conn)
+    with pytest.raises(errors.UniqueViolation):
+        conn.execute(
+            "INSERT INTO agent_versions (id, agent_id, number, system_prompt, model, max_steps,"
+            " content_hash, created_by) VALUES ('ver_dup', %s, 1, 'p', 'm', 6, 'h', 'user_1')",
+            (agent_id,),
+        )
+
+
+def test_slug_is_unique_per_project_but_reusable_across_projects(conn):
+    conn.execute(
+        "INSERT INTO agents (id, project_id, slug, name, created_by)"
+        " VALUES ('agt_1', 'prj_a', 'triage', 'A', 'u'), ('agt_2', 'prj_b', 'triage', 'B', 'u')"
+    )
+    with pytest.raises(errors.UniqueViolation):
+        conn.execute(
+            "INSERT INTO agents (id, project_id, slug, name, created_by)"
+            " VALUES ('agt_3', 'prj_a', 'triage', 'C', 'u')"
+        )
+
+
+@pytest.mark.parametrize("slug", ["Has Caps", "-leading-dash", "", "a" * 64])
+def test_bad_slugs_are_rejected(conn, slug):
+    with pytest.raises(errors.CheckViolation):
+        conn.execute(
+            "INSERT INTO agents (id, project_id, slug, name, created_by)"
+            " VALUES ('agt_s', 'prj_a', %s, 'A', 'u')",
+            (slug,),
+        )
+
+
+def test_unknown_run_status_is_rejected(conn):
+    agent_id, version_id = seed_agent(conn)
+    run_id = seed_run(conn, agent_id, version_id)
+    with pytest.raises(errors.CheckViolation):
+        conn.execute("UPDATE runs SET status = 'paused' WHERE id = %s", (run_id,))
+
+
+def test_finished_run_needs_finished_at_and_failure_needs_a_code(conn):
+    agent_id, version_id = seed_agent(conn)
+    run_id = seed_run(conn, agent_id, version_id)
+    with pytest.raises(errors.CheckViolation), conn.transaction():
+        conn.execute("UPDATE runs SET status = 'succeeded' WHERE id = %s", (run_id,))
+    with pytest.raises(errors.CheckViolation), conn.transaction():
+        conn.execute(
+            "UPDATE runs SET status = 'failed', finished_at = now() WHERE id = %s", (run_id,)
+        )
+    conn.execute(
+        "UPDATE runs SET status = 'failed', finished_at = now(), error_code = 'max_steps'"
+        " WHERE id = %s",
+        (run_id,),
+    )
+
+
+def test_spans_form_a_tree_and_vanish_with_their_run(conn):
+    agent_id, version_id = seed_agent(conn)
+    run_id = seed_run(conn, agent_id, version_id)
+    now = datetime.now(UTC)
+    conn.execute(
+        "INSERT INTO spans (id, run_id, seq, kind, name, status, started_at)"
+        " VALUES ('spn_root', %s, 0, 'agent', 'agent.run', 'running', %s)",
+        (run_id, now),
+    )
+    conn.execute(
+        "INSERT INTO spans (id, run_id, parent_id, seq, kind, name, status, started_at,"
+        " ended_at, duration_ms)"
+        " VALUES ('spn_llm', %s, 'spn_root', 1, 'llm', 'llm.generate', 'ok', %s, %s, 12)",
+        (run_id, now, now),
+    )
+    with pytest.raises(errors.UniqueViolation), conn.transaction():
+        conn.execute(
+            "INSERT INTO spans (id, run_id, seq, kind, name, status, started_at)"
+            " VALUES ('spn_dup', %s, 1, 'tool', 't', 'running', %s)",
+            (run_id, now),
+        )
+    with pytest.raises(errors.CheckViolation), conn.transaction():
+        # A finished span must say when it ended.
+        conn.execute(
+            "INSERT INTO spans (id, run_id, seq, kind, name, status, started_at)"
+            " VALUES ('spn_bad', %s, 2, 'tool', 't', 'ok', %s)",
+            (run_id, now),
+        )
+    conn.execute("DELETE FROM runs WHERE id = %s", (run_id,))
+    left = conn.execute("SELECT count(*) FROM spans WHERE run_id = %s", (run_id,)).fetchone()
+    assert left == (0,)
+
+
+def test_unknown_cost_is_null_not_zero(conn):
+    agent_id, version_id = seed_agent(conn)
+    run_id = seed_run(conn, agent_id, version_id)
+    row = conn.execute("SELECT cost_usd FROM runs WHERE id = %s", (run_id,)).fetchone()
+    assert row == (None,)
+
+
+def test_admin_url_targets_postgres_db():
+    assert conninfo_to_dict(_admin_url())["dbname"] == "postgres"

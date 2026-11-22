@@ -8,9 +8,9 @@ Next.js 16 (App Router, Cache Components), React 19, Tailwind CSS 4, TypeScript.
 
 ```bash
 pnpm install
-pnpm dev      # http://localhost:3000
+pnpm dev      # http://localhost:3002
 pnpm lint
-pnpm build && pnpm start   # production build on :3000
+pnpm build && pnpm start   # production build on :3002
 ```
 
 ## Where things live

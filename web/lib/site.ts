@@ -23,5 +23,5 @@ export const site = {
   },
   author: { name: "Saman Pandey", url: "https://github.com/SamanPandey-in" },
   // Bump when /privacy or /terms change materially (ISO date).
-  legal: { updated: "2026-11-23", email: "tracebase@samanp.xyz" },
+  legal: { updated: "2026-11-24", email: "tracebase@samanp.xyz" },
 } as const;

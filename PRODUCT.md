@@ -21,12 +21,14 @@ Tracebase runs agents durably, traces every step with cost, and blocks a new age
 
 The loop is closed in one tool: a trace becomes a saved case, a new version runs against the cases, and a gate produces a PASS/FAIL verdict with ordered reasons that decides promote or roll back. The public "What is real today" matrix (S/N/R/H levels per step) is a deliberate honesty differentiator.
 
+Tracebase is an **agent harness** (durable loop, tool execution, step and budget limits, checkpoints) with an **eval harness** and release gate built in. Conduit is the governed tool gateway it calls. The backend stays Python: the model call dominates latency, and evals and structured outputs live in Python's ecosystem.
+
 ## Operating Context
 
 - Demo agent: IT triage (searches runbooks, returns a structured `TriageResult`).
 - Runtime: FastAPI on Cloud Run, Postgres (job queue with `FOR UPDATE SKIP LOCKED`, trace store), Vertex AI Gemini, MCP.
 - Integrates with Conduit over MCP (`conduit.search_documents`); `trace_id` flows into Conduit's audit row.
-- Sign-in: Google, GitHub, or "Continue as demo". Demo users get a seeded workspace, a cap of 5 runs per session and a global daily spend cap.
+- Sign-in: Google, GitHub, email + password (confirmed address required), or "Continue as demo". Demo users get a seeded workspace, a cap of 5 runs per session and a global daily spend cap.
 
 ## Capabilities and Constraints
 

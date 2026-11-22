@@ -11,15 +11,18 @@ class Settings(BaseSettings):
     app_title: str = "Tracebase API"
 
     # Where the Next.js app publishes its public keys (Better Auth JWT plugin).
-    auth_jwks_url: str = "http://localhost:3000/api/auth/jwks"
+    auth_jwks_url: str = "http://localhost:3002/api/auth/jwks"
     # `iss` the web app stamps on tokens (its BETTER_AUTH_URL).
-    auth_issuer: str = "http://localhost:3000"
+    auth_issuer: str = "http://localhost:3002"
     # `aud` the web app stamps on tokens meant for this API.
     auth_audience: str = "tracebase-api"
     # Claim carrying the workspace id. Tracebase calls it a project.
     workspace_claim: str = "project"
     # Allowed browser origins (the web app). Comma-separated.
-    cors_origins: str = "http://localhost:3000"
+    cors_origins: str = "http://localhost:3002"
+
+    # Postgres for agents, runs and traces (local: docker compose, port 15432).
+    database_url: str = "postgresql://tracebase:tracebase@127.0.0.1:15432/tracebase"
 
 
 @lru_cache
