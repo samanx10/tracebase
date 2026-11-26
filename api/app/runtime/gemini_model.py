@@ -1,0 +1,124 @@
+"""Gemini on Vertex AI, through Google's Gen AI SDK.
+
+Enabled when GOOGLE_CLOUD_PROJECT is set; auth is Application Default Credentials
+(`gcloud auth application-default login` locally, the service account on Cloud Run).
+Conversion to and from SDK types is pure and unit-tested; the network call is not
+exercised in CI.
+"""
+
+from collections.abc import Sequence
+from typing import Any
+
+from google import genai
+from google.genai import types
+
+from app.runtime.model import (
+    AssistantMessage,
+    Message,
+    ModelError,
+    ModelTurn,
+    ToolCall,
+    ToolSpec,
+    Usage,
+    UserMessage,
+)
+
+
+def to_contents(messages: Sequence[Message]) -> list[types.Content]:
+    contents: list[types.Content] = []
+    for m in messages:
+        if isinstance(m, UserMessage):
+            contents.append(types.Content(role="user", parts=[types.Part.from_text(text=m.text)]))
+        elif isinstance(m, AssistantMessage):
+            if isinstance(m.provider_content, types.Content):
+                # Verbatim: keeps thought signatures Gemini requires on the next turn.
+                contents.append(m.provider_content)
+                continue
+            parts = [types.Part.from_text(text=m.text)] if m.text else []
+            parts += [types.Part.from_function_call(name=c.name, args=c.args) for c in m.tool_calls]
+            contents.append(types.Content(role="model", parts=parts))
+        else:
+            part = types.Part.from_function_response(name=m.call.name, response=m.result)
+            # Results of one turn's parallel calls go back together, in one content.
+            last = contents[-1] if contents else None
+            if last is not None and last.role == "user" and _only_function_responses(last):
+                (last.parts or []).append(part)
+            else:
+                contents.append(types.Content(role="user", parts=[part]))
+    return contents
+
+
+def _only_function_responses(content: types.Content) -> bool:
+    return bool(content.parts) and all(p.function_response is not None for p in content.parts)
+
+
+def to_config(system: str, tools: Sequence[ToolSpec]) -> types.GenerateContentConfig:
+    declarations = [
+        types.FunctionDeclaration(
+            name=t.name, description=t.description, parameters_json_schema=t.parameters
+        )
+        for t in tools
+    ]
+    return types.GenerateContentConfig(
+        system_instruction=system,
+        tools=[types.Tool(function_declarations=declarations)] if declarations else None,
+        # The agent loop executes tools itself, so it can trace and bound them.
+        automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+    )
+
+
+def from_response(response: types.GenerateContentResponse, model: str) -> ModelTurn:
+    candidate = response.candidates[0] if response.candidates else None
+    if candidate is None or candidate.content is None:
+        reason = candidate.finish_reason if candidate else "no candidates"
+        raise ModelError(f"Gemini returned no content ({reason})")
+
+    calls = tuple(
+        ToolCall(id=fc.id or f"call_{i}", name=fc.name or "", args=dict(fc.args or {}))
+        for i, fc in enumerate(response.function_calls or [], start=1)
+    )
+    text = None
+    if not calls:
+        text = "".join(p.text for p in candidate.content.parts or [] if p.text and not p.thought)
+    return ModelTurn(
+        text=text,
+        tool_calls=calls,
+        usage=_usage(response.usage_metadata),
+        model=model,
+        provider_content=candidate.content,
+    )
+
+
+def _usage(meta: types.GenerateContentResponseUsageMetadata | None) -> Usage:
+    if meta is None:
+        return Usage()
+    cached = meta.cached_content_token_count or 0
+    return Usage(
+        # prompt_token_count includes cached tokens; split them so each is priced once.
+        input_tokens=max(0, (meta.prompt_token_count or 0) - cached)
+        + (meta.tool_use_prompt_token_count or 0),
+        # Thinking tokens are billed as output.
+        output_tokens=(meta.candidates_token_count or 0) + (meta.thoughts_token_count or 0),
+        cached_input_tokens=cached,
+    )
+
+
+class GeminiModelClient:
+    def __init__(self, project: str, location: str):
+        self._client: Any = genai.Client(vertexai=True, project=project, location=location)
+
+    async def generate(
+        self,
+        *,
+        model: str,
+        system: str,
+        messages: Sequence[Message],
+        tools: Sequence[ToolSpec],
+    ) -> ModelTurn:
+        try:
+            response = await self._client.aio.models.generate_content(
+                model=model, contents=to_contents(messages), config=to_config(system, tools)
+            )
+        except Exception as exc:  # SDK raises several error types; all mean the same here.
+            raise ModelError(f"Gemini call failed: {type(exc).__name__}: {exc}") from exc
+        return from_response(response, model)

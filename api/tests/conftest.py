@@ -1,0 +1,77 @@
+"""Shared fixtures: a throwaway migrated database and an API client with a stand-in caller.
+
+Auth itself is tested in test_me.py; here `current_principal` is overridden so each
+test can act as any user, project and role.
+"""
+
+import asyncio
+import sys
+import uuid
+from collections.abc import Iterator
+
+import psycopg
+import pytest
+from fastapi.testclient import TestClient
+from psycopg.conninfo import make_conninfo
+
+from app.auth import Principal, current_principal
+from app.config import Settings, get_settings
+from app.migrate import migrate
+from app.server import create_app
+
+if sys.platform == "win32":
+    # psycopg's async mode can't run on Windows' default Proactor loop; the selector
+    # loop works. Linux (CI, Cloud Run) is unaffected.
+    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+
+
+def _admin_url() -> str:
+    return make_conninfo(get_settings().database_url, dbname="postgres")
+
+
+@pytest.fixture(scope="session")
+def api_db() -> Iterator[str]:
+    name = f"tracebase_test_{uuid.uuid4().hex[:8]}"
+    try:
+        admin = psycopg.connect(_admin_url(), autocommit=True, connect_timeout=10)
+    except psycopg.OperationalError as exc:
+        pytest.skip(f"Postgres unreachable ({exc}). Run: docker compose up -d --wait")
+    with admin:
+        admin.execute(f'CREATE DATABASE "{name}"')
+    url = make_conninfo(get_settings().database_url, dbname=name)
+    migrate(url)
+    try:
+        yield url
+    finally:
+        with psycopg.connect(_admin_url(), autocommit=True) as admin:
+            admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+
+
+class Caller:
+    """Mutable stand-in for the verified JWT principal."""
+
+    def __init__(self) -> None:
+        self.principal = Principal(sub=f"user_{uuid.uuid4().hex[:6]}", role="user", workspace=None)
+
+    def act_as(
+        self, *, project: str | None, role: str = "user", sub: str | None = None
+    ) -> Principal:
+        self.principal = Principal(sub=sub or self.principal.sub, role=role, workspace=project)
+        return self.principal
+
+
+@pytest.fixture
+def caller() -> Caller:
+    c = Caller()
+    # A fresh project per test, so tests never see each other's agents or runs.
+    c.act_as(project=f"prj_{uuid.uuid4().hex[:8]}")
+    return c
+
+
+@pytest.fixture
+def client(api_db: str, caller: Caller) -> Iterator[TestClient]:
+    app = create_app(Settings(database_url=api_db))
+    app.dependency_overrides[current_principal] = lambda: caller.principal
+    # Entering the context runs the lifespan: the pool opens on TestClient's event loop.
+    with TestClient(app) as c:
+        yield c

@@ -1,0 +1,17 @@
+# USD per 1M tokens, per model. Cost is computed from each call's real usage.
+#
+# A model missing from this table gets cost = NULL ("unknown"), never 0: an
+# unpriced model must not look free. Copy the current numbers from
+# https://cloud.google.com/vertex-ai/generative-ai/pricing when you enable a model,
+# and note the date you checked them.
+
+[models."fake-triage"]
+input = 0.0
+cached_input = 0.0
+output = 0.0
+
+# Example, fill from the pricing page before use (checked: YYYY-MM-DD):
+# [models."gemini-2.5-flash"]
+# input = 0.0
+# cached_input = 0.0
+# output = 0.0

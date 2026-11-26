@@ -9,6 +9,7 @@ dependencies = [
     "pyjwt[crypto]>=2.10",
     "pydantic-settings>=2.6",
     "psycopg[binary,pool]>=3.2",
+    "google-genai>=1.0",
 ]
 
 [dependency-groups]

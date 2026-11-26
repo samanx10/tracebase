@@ -268,8 +268,8 @@ cd web && cp .env.example .env.local              # set BETTER_AUTH_SECRET
 pnpm install && pnpm auth:migrate && pnpm dev     # http://localhost:3002
 
 cd ../api && uv sync
-uv run alembic upgrade head
-uv run uvicorn app.main:app --port 8000           # API
+uv run python -m app.migrate                      # SQL migrations
+uv run python -m app.serve                        # API on :8000
 uv run python -m app.worker                       # worker
 ```
 

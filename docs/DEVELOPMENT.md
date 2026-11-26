@@ -5,7 +5,7 @@ Runs agents durably, traces every step with cost, and blocks a new version unles
 | Dir | What |
 | --- | --- |
 | `web/` | Next.js 16 app: landing page, sign-in (Better Auth), onboarding, protected `/app` |
-| `api/` | FastAPI service. Today: `/me`, which verifies the web app's JWTs via JWKS |
+| `api/` | FastAPI service: agents, versions, runs and their traces (`app/server.py`), the agent runtime (`app/runtime/`), tools (`app/tools/`), SQL migrations (`migrations/`). Auth (`app/auth.py`, `app/main.py`) comes from the kit |
 | `docs/adr/` | Architecture decisions |
 
 Auth code in `web/` and `api/` comes from the shared kit (`../kit`); see its README before editing it.
@@ -25,7 +25,8 @@ pnpm dev                                    # http://localhost:3002
 
 cd ../api
 uv sync
-uv run uvicorn app.main:app --port 8000     # http://localhost:8000/me
+uv run python -m app.migrate                # applies migrations/*.sql
+uv run python -m app.serve                  # http://localhost:8000 (healthz, me, agents, runs)
 ```
 
 ## Sign-in setup
@@ -42,6 +43,19 @@ Buttons for a provider appear once both of its values are set. Restart `pnpm dev
 
 Auth code lives in the shared kit (`../kit`). Edit it there, then run `node ../kit/sync.mjs .` from the repo root.
 
+## The model
+
+Runs use `fake-triage` by default: a deterministic offline model that searches the runbooks and returns a valid `TriageResult`. No network, no cost, same trace every time. To run on Gemini, set in `api/.env`:
+
+```
+GOOGLE_CLOUD_PROJECT=<your project>
+SAMPLE_AGENT_MODEL=<a Gemini model id, e.g. gemini-2.5-flash>
+```
+
+then `gcloud auth application-default login`, and add the model's prices to `app/runtime/prices.toml`. Until you do, its runs show cost "unknown" rather than $0.
+
+Runs execute in-process after the request returns (Day 2 stub, not durable). Day 4 moves them to the Postgres job queue.
+
 ## Troubleshooting
 
 | Symptom | Cause | Fix |
@@ -51,6 +65,7 @@ Auth code lives in the shared kit (`../kit`). Edit it there, then run `node ../k
 | Sign-up fails in production with "Email is not configured" | `RESEND_API_KEY` or `EMAIL_FROM` missing. This is deliberate: dropping confirmation links silently would lock every new user out | Set both; `EMAIL_FROM` must use a domain verified in Resend |
 | A page shows "Something went wrong", console says `ECONNREFUSED 127.0.0.1:15432` | The Postgres container stopped (it happens when Docker's VM is shut down under memory pressure) | `docker compose up -d --wait`. Data lives in a volume, nothing is lost |
 | Every page 500s, `pnpm dev` prints a Turbopack `FATAL` with `exit code 0xc0000142` | Windows couldn't start Turbopack's helper process, usually when the machine is short on memory or process resources. Not a code error | Stop the dev server, free memory, start it again. If it persists, delete `web/.next` (build cache only) and restart |
+| API won't start on Windows: `PoolTimeout`, log says psycopg can't use `ProactorEventLoop` | uvicorn picks the Proactor event loop on Windows, which psycopg's async mode can't use | Start with `uv run python -m app.serve` (pins the selector loop), not `uvicorn` directly |
 | Dev servers started from Claude Code stop by themselves | Claude Code stops idle background shells when the system is critically low on memory | Restart them; run long-lived servers in your own terminal instead |
 
 ## Checks

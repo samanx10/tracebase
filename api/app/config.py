@@ -24,6 +24,16 @@ class Settings(BaseSettings):
     # Postgres for agents, runs and traces (local: docker compose, port 15432).
     database_url: str = "postgresql://tracebase:tracebase@127.0.0.1:15432/tracebase"
 
+    # Model used by "Load sample agent". `fake-triage` runs offline and costs nothing;
+    # set a Gemini model (and the GCP project below) to run the sample on Vertex AI.
+    sample_agent_model: str = "fake-triage"
+    # Vertex AI. Gemini models are enabled only when the project is set.
+    google_cloud_project: str | None = None
+    google_cloud_location: str = "global"
+
+    # Public demo: runs allowed per demo session (the plan's Day 1 cap).
+    demo_run_limit: int = 5
+
 
 @lru_cache
 def get_settings() -> Settings:
