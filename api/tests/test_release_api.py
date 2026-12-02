@@ -1,0 +1,267 @@
+"""The release loop end to end: version, case, eval, gate, promote, roll back, metrics.
+
+The fake model reads the prompt's category list (see fake_model.py), so removing
+"security" from the sample prompt is a real regression the gate must catch.
+"""
+
+from decimal import Decimal
+
+from app.runtime.evals import Score, gate, score_case
+from app.runtime.fake_model import FakeModelClient
+from app.sample_agent import SAMPLE_CASES, SYSTEM_PROMPT
+from tests.test_runs_api import load_sample, run, use_model
+
+BROKEN_PROMPT = SYSTEM_PROMPT.replace("security|", "")
+BETTER_PROMPT = SYSTEM_PROMPT + "\nBe brief in the summary."
+
+
+def version_body(prompt: str) -> dict:
+    return {
+        "system_prompt": prompt,
+        "model": "fake-triage",
+        "tools": ["search_runbooks"],
+        "max_steps": 6,
+    }
+
+
+def new_version(client, agent_id: str, prompt: str) -> dict:
+    res = client.post(f"/agents/{agent_id}/versions", json=version_body(prompt))
+    assert res.status_code == 201, res.text
+    return res.json()
+
+
+def eval_of(client, agent_id: str, version_id: str) -> dict:
+    res = client.post(f"/agents/{agent_id}/evals", json={"candidate_version_id": version_id})
+    assert res.status_code == 202, res.text
+    detail = client.get(f"/evals/{res.json()['id']}")
+    assert detail.status_code == 200, detail.text
+    return detail.json()
+
+
+def setup(client) -> dict:
+    use_model(client, FakeModelClient())
+    return load_sample(client)
+
+
+# ---------------------------------------------------------------- versions and cases
+
+
+def test_sample_agent_comes_with_its_cases(client):
+    agent = setup(client)
+    assert agent["case_count"] == len(SAMPLE_CASES)
+    cases = client.get(f"/agents/{agent['id']}/cases").json()["cases"]
+    assert [c["expected"]["category"] for c in cases] == ["network", "access", "security"]
+    # Loading again doesn't duplicate them.
+    assert load_sample(client)["case_count"] == len(SAMPLE_CASES)
+
+
+def test_a_new_version_is_numbered_and_not_live(client):
+    agent = setup(client)
+    v2 = new_version(client, agent["id"], BETTER_PROMPT)
+    assert v2["number"] == 2
+    detail = client.get(f"/agents/{agent['id']}").json()
+    assert detail["live_version"] == 1
+    assert [(v["number"], v["is_live"]) for v in detail["versions"]] == [(2, False), (1, True)]
+
+
+def test_an_identical_version_is_refused(client):
+    agent = setup(client)
+    res = client.post(f"/agents/{agent['id']}/versions", json=version_body(SYSTEM_PROMPT))
+    assert res.status_code == 409 and "v1" in res.json()["detail"]
+
+
+def test_save_a_run_as_a_case_once(client):
+    agent = setup(client)
+    r = run(client, agent["id"], "The printer on floor 3 shows offline.")
+    body = {"run_id": r["id"], "expected_category": "hardware"}
+    res = client.post(f"/agents/{agent['id']}/cases", json=body)
+    assert res.status_code == 201, res.text
+    case = res.json()
+    assert case["expected"] == {"category": "hardware"}
+    assert case["input"]["ticket"] == "The printer on floor 3 shows offline."
+    assert case["source_run_id"] == r["id"]
+    assert client.post(f"/agents/{agent['id']}/cases", json=body).status_code == 409
+
+
+def test_cases_and_versions_are_project_scoped(client, caller):
+    agent = setup(client)
+    r = run(client, agent["id"])
+    caller.act_as(project="prj_someone_else")
+    aid = agent["id"]
+    assert client.get(f"/agents/{aid}/cases").status_code == 404
+    assert client.post(f"/agents/{aid}/versions", json=version_body("x")).status_code == 404
+    body = {"run_id": r["id"], "expected_category": "network"}
+    assert client.post(f"/agents/{aid}/cases", json=body).status_code == 404
+
+
+# ---------------------------------------------------------------- eval and gate
+
+
+def test_a_harmless_change_passes_the_gate(client):
+    agent = setup(client)
+    v2 = new_version(client, agent["id"], BETTER_PROMPT)
+    ev = eval_of(client, agent["id"], v2["id"])
+    assert ev["status"] == "done" and ev["verdict"] == "pass"
+    assert ev["candidate_score"] == 1.0 and ev["baseline_score"] == 1.0
+    assert ev["case_count"] == 3 and len(ev["results"]) == 3
+    assert ev["promotable"] is True
+    assert ev["candidate_version"] == 2 and ev["baseline_version"] == 1
+
+
+def test_the_gate_catches_a_planted_regression(client):
+    agent = setup(client)
+    v2 = new_version(client, agent["id"], BROKEN_PROMPT)
+    ev = eval_of(client, agent["id"], v2["id"])
+    assert ev["verdict"] == "fail" and ev["promotable"] is False
+    assert ev["candidate_score"] < ev["baseline_score"]
+    assert "below" in ev["reasons"][0]
+    assert "Regressed: Phishing email reported" in ev["reasons"]
+    phishing = next(r for r in ev["results"] if r["name"] == "Phishing email reported")
+    assert phishing["candidate_detail"] == {"expected": "security", "got": "other"}
+    assert phishing["baseline_score"] == 1.0
+
+
+def test_eval_runs_stay_out_of_traffic(client):
+    agent = setup(client)
+    v2 = new_version(client, agent["id"], BETTER_PROMPT)
+    ev = eval_of(client, agent["id"], v2["id"])
+    assert client.get("/runs").json()["runs"] == []
+    assert client.get(f"/agents/{agent['id']}").json()["run_count"] == 0
+    # ...but each one is a full run with a trace, linked from the eval.
+    eval_run = client.get(f"/runs/{ev['results'][0]['candidate_run_id']}").json()
+    assert eval_run["eval_id"] == ev["id"] and eval_run["spans"]
+
+
+def test_eval_preconditions(client):
+    agent = setup(client)
+    live = client.get(f"/agents/{agent['id']}").json()["live_version_id"]
+    res = client.post(f"/agents/{agent['id']}/evals", json={"candidate_version_id": live})
+    assert res.status_code == 409 and "already live" in res.json()["detail"]
+    res = client.post(
+        f"/agents/{agent['id']}/evals", json={"candidate_version_id": "ver_000000000000"}
+    )
+    assert res.status_code == 404
+
+
+def test_demo_sessions_are_capped_on_evals(client, caller):
+    caller.act_as(project=caller.principal.workspace, role="demo")
+    agent = setup(client)
+    v2 = new_version(client, agent["id"], BETTER_PROMPT)
+    body = {"candidate_version_id": v2["id"]}
+    for _ in range(3):
+        assert client.post(f"/agents/{agent['id']}/evals", json=body).status_code == 202
+    res = client.post(f"/agents/{agent['id']}/evals", json=body)
+    assert res.status_code == 429
+
+
+# ---------------------------------------------------------------- promote and roll back
+
+
+def test_promote_after_a_pass_then_roll_back(client):
+    agent = setup(client)
+    aid = agent["id"]
+    v2 = new_version(client, aid, BETTER_PROMPT)
+    ev = eval_of(client, aid, v2["id"])
+
+    res = client.post(f"/agents/{aid}/promote", json={"eval_id": ev["id"]})
+    assert res.status_code == 200, res.text
+    assert (res.json()["from_version"], res.json()["to_version"]) == (1, 2)
+    assert client.get(f"/agents/{aid}").json()["live_version"] == 2
+    # New runs use the new live version.
+    assert run(client, aid)["version"] == 2
+
+    res = client.post(f"/agents/{aid}/rollback")
+    assert res.status_code == 200 and res.json()["to_version"] == 1
+    assert client.get(f"/agents/{aid}").json()["live_version"] == 1
+    # v1 was never promoted over anything: nothing further to undo.
+    assert client.post(f"/agents/{aid}/rollback").status_code == 409
+
+    history = client.get(f"/agents/{aid}/promotions").json()["promotions"]
+    assert [(p["kind"], p["from_version"], p["to_version"]) for p in history] == [
+        ("rollback", 2, 1),
+        ("promote", 1, 2),
+    ]
+
+
+def test_a_failed_gate_blocks_promotion(client):
+    agent = setup(client)
+    v2 = new_version(client, agent["id"], BROKEN_PROMPT)
+    ev = eval_of(client, agent["id"], v2["id"])
+    res = client.post(f"/agents/{agent['id']}/promote", json={"eval_id": ev["id"]})
+    assert res.status_code == 409 and "gate failed" in res.json()["detail"]
+    assert client.get(f"/agents/{agent['id']}").json()["live_version"] == 1
+
+
+def test_a_stale_eval_cannot_promote(client):
+    """Two candidates both pass against v1. Promoting one makes the other's eval stale."""
+    agent = setup(client)
+    aid = agent["id"]
+    v2 = new_version(client, aid, BETTER_PROMPT)
+    v3 = new_version(client, aid, BETTER_PROMPT + "\nBe polite.")
+    ev2, ev3 = eval_of(client, aid, v2["id"]), eval_of(client, aid, v3["id"])
+    assert client.post(f"/agents/{aid}/promote", json={"eval_id": ev2["id"]}).status_code == 200
+    res = client.post(f"/agents/{aid}/promote", json={"eval_id": ev3["id"]})
+    assert res.status_code == 409 and "changed" in res.json()["detail"]
+    assert client.get(f"/evals/{ev3['id']}").json()["promotable"] is False
+
+
+# ---------------------------------------------------------------- metrics
+
+
+def test_metrics_per_version(client):
+    agent = setup(client)
+    aid = agent["id"]
+    run(client, aid)
+    run(client, aid, "The printer is offline.")
+    v2 = new_version(client, aid, BETTER_PROMPT)
+    ev = eval_of(client, aid, v2["id"])
+    client.post(f"/agents/{aid}/promote", json={"eval_id": ev["id"]})
+    run(client, aid)
+
+    rows = client.get("/metrics").json()["versions"]
+    by_version = {r["version"]: r for r in rows}
+    # Eval runs are excluded: v2 has exactly the one real run.
+    assert by_version[1]["runs"] == 2 and by_version[2]["runs"] == 1
+    assert by_version[2]["is_live"] is True and by_version[1]["is_live"] is False
+    assert by_version[1]["success_rate"] == 1.0
+    assert by_version[1]["p50_ms"] is not None and by_version[1]["avg_tokens"] > 0
+    assert by_version[1]["cost_usd"] == 0
+
+
+def test_metrics_report_unknown_cost(client):
+    use_model(client, FakeModelClient())
+    body = {"name": "U", "slug": "u", "system_prompt": "p", "model": "fake-unpriced"}
+    agent = client.post("/agents", json=body).json()
+    run(client, agent["id"])
+    [row] = client.get("/metrics").json()["versions"]
+    assert row["cost_usd"] is None
+
+
+# ---------------------------------------------------------------- approval stub and units
+
+
+def test_tool_spans_record_the_approval_decision(client):
+    agent = setup(client)
+    tool = next(s for s in run(client, agent["id"])["spans"] if s["kind"] == "tool")
+    assert tool["attrs"] == {"risk": "low", "approval": "auto"}
+
+
+def test_score_and_gate_units():
+    ok = {"status": "succeeded", "output": {"category": "network"}}
+    assert score_case({"category": "network"}, ok).value == 1
+    assert score_case({"category": "access"}, ok).detail == {"expected": "access", "got": "network"}
+    failed = {"status": "failed", "output": None}
+    assert score_case({"category": "network"}, failed).value == 0
+
+    one, zero = Score(Decimal(1), {}), Score(Decimal(0), {})
+    tie = gate([{"name": "a", "candidate": one, "baseline": one}])
+    assert tie.verdict == "pass"
+    worse = gate(
+        [
+            {"name": "a", "candidate": zero, "baseline": one},
+            {"name": "b", "candidate": one, "baseline": zero},
+            {"name": "c", "candidate": zero, "baseline": one},
+        ]
+    )
+    assert worse.verdict == "fail"
+    assert worse.reasons[1:] == ["Regressed: a", "Regressed: c", "Improved: b"]

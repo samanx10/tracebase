@@ -1,0 +1,390 @@
+"""The release loop: new version, save as case, eval against live, gate, promote, roll back.
+
+Every query is scoped to the caller's project. The live pointer only moves here,
+and only with a compare-and-set, so two people promoting at once can't both win.
+"""
+
+from typing import Annotated, Any, Literal
+
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Path, status
+from psycopg.types.json import Jsonb
+from pydantic import BaseModel, Field
+
+from app.agents import AgentId, VersionFields, content_hash
+from app.config import get_settings
+from app.db import DbConn, one
+from app.deps import CurrentScope, Models, Pool, Scope
+from app.runtime.evals import execute_eval
+from app.runtime.spans import new_id
+
+router = APIRouter(tags=["release"])
+
+EvalId = Annotated[str, Path(pattern=r"^evr_[0-9a-f]{12}$")]
+Category = Literal["access", "network", "hardware", "software", "security", "other"]
+
+
+class CaseCreate(BaseModel):
+    run_id: str = Field(pattern=r"^run_[0-9a-f]{12}$")
+    expected_category: Category
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+
+
+class EvalCreate(BaseModel):
+    candidate_version_id: str = Field(pattern=r"^ver_[0-9a-f]{12}$")
+
+
+class PromoteBody(BaseModel):
+    eval_id: str = Field(pattern=r"^evr_[0-9a-f]{12}$")
+
+
+def _conflict(detail: str) -> HTTPException:
+    return HTTPException(status.HTTP_409_CONFLICT, detail)
+
+
+async def _lock_agent(conn: DbConn, scope: Scope, agent_id: str) -> dict[str, Any]:
+    """Row-locks the agent for the rest of the transaction. 404 if it isn't the caller's."""
+    cur = await conn.execute(
+        "SELECT id, live_version_id FROM agents WHERE project_id = %s AND id = %s FOR UPDATE",
+        (scope.project, agent_id),
+    )
+    agent = await cur.fetchone()
+    if agent is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Agent not found")
+    return agent
+
+
+async def _agent_exists(conn: DbConn, scope: Scope, agent_id: str) -> None:
+    cur = await conn.execute(
+        "SELECT 1 FROM agents WHERE project_id = %s AND id = %s", (scope.project, agent_id)
+    )
+    if await cur.fetchone() is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Agent not found")
+
+
+# ---------------------------------------------------------------- F7: new version
+
+
+@router.post("/agents/{agent_id}/versions", status_code=status.HTTP_201_CREATED)
+async def create_version(
+    agent_id: AgentId, body: VersionFields, scope: CurrentScope, pool: Pool
+) -> dict[str, Any]:
+    """A new immutable version. It doesn't serve traffic until it's promoted."""
+    digest = content_hash(body)
+    async with pool.connection() as conn, conn.transaction():
+        # The lock serializes version numbering per agent: max + 1 is safe under it.
+        await _lock_agent(conn, scope, agent_id)
+        cur = await conn.execute(
+            "SELECT number FROM agent_versions WHERE agent_id = %s AND content_hash = %s",
+            (agent_id, digest),
+        )
+        same = await cur.fetchone()
+        if same:
+            raise _conflict(f"Identical to v{same['number']}. Change the prompt, model or tools.")
+        cur = await conn.execute(
+            "INSERT INTO agent_versions (id, agent_id, number, system_prompt, model, tools,"
+            " max_steps, content_hash, created_by)"
+            " SELECT %s, %s, coalesce(max(number), 0) + 1, %s, %s, %s, %s, %s, %s"
+            " FROM agent_versions WHERE agent_id = %s"
+            " RETURNING id, number, model, tools, max_steps, content_hash, created_at",
+            (
+                new_id("ver"),
+                agent_id,
+                body.system_prompt,
+                body.model,
+                body.tools,
+                body.max_steps,
+                digest,
+                scope.user,
+                agent_id,
+            ),
+        )
+        return await one(cur)
+
+
+# ---------------------------------------------------------------- F6: save as case
+
+
+@router.get("/agents/{agent_id}/cases")
+async def list_cases(agent_id: AgentId, scope: CurrentScope, pool: Pool) -> dict[str, Any]:
+    async with pool.connection() as conn:
+        await _agent_exists(conn, scope, agent_id)
+        cur = await conn.execute(
+            "SELECT id, name, input, expected, source_run_id, created_at FROM eval_cases"
+            " WHERE agent_id = %s ORDER BY created_at, id",
+            (agent_id,),
+        )
+        return {"cases": await cur.fetchall()}
+
+
+@router.post("/agents/{agent_id}/cases", status_code=status.HTTP_201_CREATED)
+async def save_case(
+    agent_id: AgentId, body: CaseCreate, scope: CurrentScope, pool: Pool
+) -> dict[str, Any]:
+    """Turns a run into a regression case: its ticket, plus the category a correct answer has.
+
+    The expected category comes from the person saving it, not from the run's output:
+    saving a wrong answer is how a bug becomes a test.
+    """
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "SELECT id, input, eval_id FROM runs WHERE project_id = %s AND id = %s"
+            " AND agent_id = %s",
+            (scope.project, body.run_id, agent_id),
+        )
+        run = await cur.fetchone()
+        if run is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Run not found for this agent")
+        if run["eval_id"] is not None:
+            raise _conflict("This run was made by an eval; save the original run instead.")
+        name = body.name or _case_name(run["input"]["ticket"])
+        cur = await conn.execute(
+            "INSERT INTO eval_cases (id, project_id, agent_id, name, input, expected,"
+            " source_run_id, created_by) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)"
+            " ON CONFLICT (agent_id, source_run_id) DO NOTHING"
+            " RETURNING id, name, input, expected, source_run_id, created_at",
+            (
+                new_id("case"),
+                scope.project,
+                agent_id,
+                name,
+                Jsonb(run["input"]),
+                Jsonb({"category": body.expected_category}),
+                body.run_id,
+                scope.user,
+            ),
+        )
+        case = await cur.fetchone()
+        if case is None:
+            raise _conflict("This run is already a case.")
+        return case
+
+
+def _case_name(ticket: str) -> str:
+    text = " ".join(ticket.split())
+    return text if len(text) <= 60 else text[:59].rstrip() + "…"
+
+
+# ---------------------------------------------------------------- F8 + F9: eval and gate
+
+EVAL_SELECT = """
+SELECT e.id, e.agent_id, e.status, e.verdict, e.reasons, e.case_count, e.error_message,
+       e.candidate_score::float8 AS candidate_score, e.baseline_score::float8 AS baseline_score,
+       e.candidate_version_id, c.number AS candidate_version,
+       e.baseline_version_id, b.number AS baseline_version,
+       e.created_at, e.finished_at,
+       -- Promotable: passed, and the version it beat is still the live one.
+       (e.verdict = 'pass' AND a.live_version_id = e.baseline_version_id) AS promotable
+FROM eval_runs e
+JOIN agents a ON a.id = e.agent_id
+JOIN agent_versions c ON c.id = e.candidate_version_id
+JOIN agent_versions b ON b.id = e.baseline_version_id
+"""
+
+
+@router.post("/agents/{agent_id}/evals", status_code=status.HTTP_202_ACCEPTED)
+async def start_eval(
+    agent_id: AgentId,
+    body: EvalCreate,
+    scope: CurrentScope,
+    pool: Pool,
+    models: Models,
+    background: BackgroundTasks,
+) -> dict[str, str]:
+    eval_id = new_id("evr")
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "SELECT a.live_version_id, (SELECT count(*) FROM eval_cases c"
+            "  WHERE c.agent_id = a.id) AS cases,"
+            " EXISTS (SELECT 1 FROM agent_versions v WHERE v.id = %s AND v.agent_id = a.id)"
+            "  AS candidate_ok"
+            " FROM agents a WHERE a.project_id = %s AND a.id = %s",
+            (body.candidate_version_id, scope.project, agent_id),
+        )
+        agent = await cur.fetchone()
+        if agent is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Agent not found")
+        if not agent["candidate_ok"]:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Version not found for this agent")
+        if body.candidate_version_id == agent["live_version_id"]:
+            raise _conflict("That version is already live. Eval a new version against it.")
+        if agent["cases"] == 0:
+            raise _conflict("No cases yet. Save a run as a case first.")
+        if scope.is_demo:
+            limit = get_settings().demo_eval_limit
+            cur = await conn.execute(
+                "SELECT count(*) AS n FROM eval_runs WHERE created_by = %s", (scope.user,)
+            )
+            if (await one(cur))["n"] >= limit:
+                raise HTTPException(
+                    status.HTTP_429_TOO_MANY_REQUESTS,
+                    f"Demo sessions are limited to {limit} evals. Sign in to keep going.",
+                )
+        await conn.execute(
+            "INSERT INTO eval_runs (id, project_id, agent_id, candidate_version_id,"
+            " baseline_version_id, created_by) VALUES (%s, %s, %s, %s, %s, %s)",
+            (
+                eval_id,
+                scope.project,
+                agent_id,
+                body.candidate_version_id,
+                agent["live_version_id"],
+                scope.user,
+            ),
+        )
+    # STUB (Day 3): in-process, like runs. Day 4 moves it to the job queue.
+    background.add_task(execute_eval, pool, models, eval_id)
+    return {"id": eval_id, "status": "queued"}
+
+
+@router.get("/agents/{agent_id}/evals")
+async def list_evals(agent_id: AgentId, scope: CurrentScope, pool: Pool) -> dict[str, Any]:
+    async with pool.connection() as conn:
+        await _agent_exists(conn, scope, agent_id)
+        cur = await conn.execute(
+            EVAL_SELECT + " WHERE e.agent_id = %s ORDER BY e.created_at DESC LIMIT 20",
+            (agent_id,),
+        )
+        return {"evals": await cur.fetchall()}
+
+
+@router.get("/evals/{eval_id}")
+async def get_eval(eval_id: EvalId, scope: CurrentScope, pool: Pool) -> dict[str, Any]:
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            EVAL_SELECT + " WHERE e.project_id = %s AND e.id = %s", (scope.project, eval_id)
+        )
+        ev = await cur.fetchone()
+        if ev is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Eval not found")
+        # One row per case, candidate and baseline side by side.
+        cur = await conn.execute(
+            "SELECT c.id AS case_id, c.name, c.expected,"
+            " rc.score::float8 AS candidate_score, rc.detail AS candidate_detail,"
+            " rc.run_id AS candidate_run_id,"
+            " rb.score::float8 AS baseline_score, rb.detail AS baseline_detail,"
+            " rb.run_id AS baseline_run_id"
+            " FROM eval_cases c"
+            " LEFT JOIN eval_results rc ON rc.case_id = c.id AND rc.eval_id = %(e)s"
+            "  AND rc.version_id = %(cand)s"
+            " LEFT JOIN eval_results rb ON rb.case_id = c.id AND rb.eval_id = %(e)s"
+            "  AND rb.version_id = %(base)s"
+            " WHERE c.agent_id = %(agent)s AND (rc.eval_id IS NOT NULL OR rb.eval_id IS NOT NULL"
+            "  OR %(open)s)"
+            " ORDER BY c.created_at, c.id",
+            {
+                "e": eval_id,
+                "cand": ev["candidate_version_id"],
+                "base": ev["baseline_version_id"],
+                "agent": ev["agent_id"],
+                # While it runs, show every case (pending ones have no scores yet).
+                "open": ev["status"] in ("queued", "running"),
+            },
+        )
+        return {**ev, "results": await cur.fetchall()}
+
+
+# ---------------------------------------------------------------- F10: promote and roll back
+
+
+@router.post("/agents/{agent_id}/promote")
+async def promote(
+    agent_id: AgentId, body: PromoteBody, scope: CurrentScope, pool: Pool
+) -> dict[str, Any]:
+    """Flips the live pointer to an eval's candidate. Only a passing gate allows it."""
+    async with pool.connection() as conn, conn.transaction():
+        agent = await _lock_agent(conn, scope, agent_id)
+        cur = await conn.execute(
+            "SELECT candidate_version_id, baseline_version_id, status, verdict FROM eval_runs"
+            " WHERE id = %s AND agent_id = %s",
+            (body.eval_id, agent_id),
+        )
+        ev = await cur.fetchone()
+        if ev is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Eval not found for this agent")
+        if ev["status"] != "done":
+            raise _conflict("The eval hasn't finished.")
+        if ev["verdict"] != "pass":
+            raise _conflict("The gate failed. Fix the version and run the eval again.")
+        if ev["baseline_version_id"] != agent["live_version_id"]:
+            # Someone promoted something else since: this eval compared against an old live.
+            raise _conflict("The live version changed since this eval. Run it again.")
+        return await _move_pointer(
+            conn,
+            scope,
+            agent_id,
+            "promote",
+            agent["live_version_id"],
+            ev["candidate_version_id"],
+            body.eval_id,
+        )
+
+
+@router.post("/agents/{agent_id}/rollback")
+async def rollback(agent_id: AgentId, scope: CurrentScope, pool: Pool) -> dict[str, Any]:
+    """Undoes the promotion that made the current version live. No gate: rollback must be fast."""
+    async with pool.connection() as conn, conn.transaction():
+        agent = await _lock_agent(conn, scope, agent_id)
+        cur = await conn.execute(
+            "SELECT from_version_id FROM promotions WHERE agent_id = %s AND kind = 'promote'"
+            " AND to_version_id = %s ORDER BY created_at DESC LIMIT 1",
+            (agent_id, agent["live_version_id"]),
+        )
+        last = await cur.fetchone()
+        if last is None:
+            raise _conflict("Nothing to roll back: this version wasn't promoted over another.")
+        return await _move_pointer(
+            conn,
+            scope,
+            agent_id,
+            "rollback",
+            agent["live_version_id"],
+            last["from_version_id"],
+            None,
+        )
+
+
+async def _move_pointer(
+    conn: DbConn,
+    scope: Scope,
+    agent_id: str,
+    kind: str,
+    from_version: str,
+    to_version: str,
+    eval_id: str | None,
+) -> dict[str, Any]:
+    # Compare-and-set on the old value. The row lock already serializes us; the WHERE
+    # clause keeps this correct even if a caller forgets to take it.
+    cur = await conn.execute(
+        "UPDATE agents SET live_version_id = %s WHERE id = %s AND live_version_id = %s",
+        (to_version, agent_id, from_version),
+    )
+    if cur.rowcount != 1:
+        raise _conflict("The live version changed. Reload and try again.")
+    cur = await conn.execute(
+        "INSERT INTO promotions (id, agent_id, kind, from_version_id, to_version_id, eval_id,"
+        " created_by) VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id, kind, created_at",
+        (new_id("prm"), agent_id, kind, from_version, to_version, eval_id, scope.user),
+    )
+    row = await one(cur)
+    cur = await conn.execute(
+        "SELECT (SELECT number FROM agent_versions WHERE id = %s) AS from_version,"
+        " (SELECT number FROM agent_versions WHERE id = %s) AS to_version",
+        (from_version, to_version),
+    )
+    return {**row, **await one(cur)}
+
+
+@router.get("/agents/{agent_id}/promotions")
+async def list_promotions(agent_id: AgentId, scope: CurrentScope, pool: Pool) -> dict[str, Any]:
+    async with pool.connection() as conn:
+        await _agent_exists(conn, scope, agent_id)
+        cur = await conn.execute(
+            "SELECT p.id, p.kind, p.eval_id, p.created_at,"
+            " f.number AS from_version, t.number AS to_version"
+            " FROM promotions p"
+            " JOIN agent_versions f ON f.id = p.from_version_id"
+            " JOIN agent_versions t ON t.id = p.to_version_id"
+            " WHERE p.agent_id = %s ORDER BY p.created_at DESC LIMIT 20",
+            (agent_id,),
+        )
+        return {"promotions": await cur.fetchall()}

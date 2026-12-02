@@ -12,7 +12,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app import agents, runs
+from app import agents, metrics, release, runs
 from app.config import Settings, get_settings
 from app.db import create_pool
 from app.main import app as kit_app
@@ -49,7 +49,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         finally:
             await pool.close()
 
-    app = FastAPI(title=settings.app_title, version="0.2.0", lifespan=lifespan)
+    app = FastAPI(title=settings.app_title, version="0.3.0", lifespan=lifespan)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[o.strip() for o in settings.cors_origins.split(",") if o.strip()],
@@ -61,6 +61,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.include_router(agents.router)
     app.include_router(runs.router)
+    app.include_router(release.router)
+    app.include_router(metrics.router)
     return app
 
 

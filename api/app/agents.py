@@ -5,12 +5,13 @@ import json
 from typing import Annotated, Any
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Path, Response, status
-from psycopg import AsyncConnection, errors
+from psycopg import errors
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field, field_validator
 
 from app import sample_agent
 from app.config import get_settings
+from app.db import DbConn, one
 from app.deps import CurrentScope, Models, Pool, Scope
 from app.runtime.agent import execute_run
 from app.runtime.spans import new_id
@@ -21,9 +22,9 @@ router = APIRouter(tags=["agents"])
 AgentId = Annotated[str, Path(pattern=r"^agt_[0-9a-f]{12}$")]
 
 
-class AgentCreate(BaseModel):
-    name: str = Field(min_length=1, max_length=80)
-    slug: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")
+class VersionFields(BaseModel):
+    """What defines a version's behaviour. Changing any of it means a new version."""
+
     system_prompt: str = Field(min_length=1, max_length=20_000)
     model: str = Field(pattern=r"^(fake|gemini)-[a-z0-9.\-]+$")
     tools: list[str] = Field(default_factory=list, max_length=10)
@@ -38,12 +39,17 @@ class AgentCreate(BaseModel):
         return sorted(set(tools))
 
 
+class AgentCreate(VersionFields):
+    name: str = Field(min_length=1, max_length=80)
+    slug: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")
+
+
 class RunCreate(BaseModel):
     ticket: str = Field(min_length=1, max_length=4000)
 
 
-def content_hash(body: AgentCreate) -> str:
-    """Identity of a version's behaviour. Eval results are cached against it (Day 6)."""
+def content_hash(body: VersionFields) -> str:
+    """Identity of a version's behaviour: two versions with the same hash behave the same."""
     canonical = json.dumps(
         [body.system_prompt, body.model, body.tools, body.max_steps], separators=(",", ":")
     )
@@ -53,21 +59,36 @@ def content_hash(body: AgentCreate) -> str:
 AGENT_SELECT = """
 SELECT a.id, a.slug, a.name, a.created_at,
        v.id AS live_version_id, v.number AS live_version, v.model, v.tools, v.max_steps,
-       (SELECT count(*) FROM runs r WHERE r.agent_id = a.id) AS run_count,
-       (SELECT max(r.created_at) FROM runs r WHERE r.agent_id = a.id) AS last_run_at
+       (SELECT count(*) FROM runs r WHERE r.agent_id = a.id AND r.eval_id IS NULL) AS run_count,
+       (SELECT max(r.created_at) FROM runs r
+        WHERE r.agent_id = a.id AND r.eval_id IS NULL) AS last_run_at,
+       (SELECT count(*) FROM eval_cases c WHERE c.agent_id = a.id) AS case_count
 FROM agents a
 LEFT JOIN agent_versions v ON v.id = a.live_version_id
 """
 
 
-async def _get_agent(conn: AsyncConnection, scope: Scope, agent_id: str) -> dict[str, Any] | None:
+async def _get_agent(conn: DbConn, scope: Scope, agent_id: str) -> dict[str, Any] | None:
     cur = await conn.execute(
         AGENT_SELECT + " WHERE a.project_id = %s AND a.id = %s", (scope.project, agent_id)
     )
     return await cur.fetchone()
 
 
-async def _create_agent(conn: AsyncConnection, scope: Scope, body: AgentCreate) -> str:
+async def _require_agent(conn: DbConn, scope: Scope, agent_id: str) -> dict[str, Any]:
+    """For an agent this request just created or found: a miss here is a bug, not a 404."""
+    agent = await _get_agent(conn, scope, agent_id)
+    if agent is None:
+        raise LookupError(f"agent {agent_id} vanished mid-request")
+    return agent
+
+
+async def _create_agent(
+    conn: DbConn,
+    scope: Scope,
+    body: AgentCreate,
+    cases: list[dict[str, Any]] | None = None,
+) -> str:
     agent_id, version_id = new_id("agt"), new_id("ver")
     async with conn.transaction():
         # The live pointer FK is deferred, so the agent can point at v1 before v1 exists.
@@ -90,6 +111,20 @@ async def _create_agent(conn: AsyncConnection, scope: Scope, body: AgentCreate) 
                 scope.user,
             ),
         )
+        for case in cases or []:
+            await conn.execute(
+                "INSERT INTO eval_cases (id, project_id, agent_id, name, input, expected,"
+                " created_by) VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                (
+                    new_id("case"),
+                    scope.project,
+                    agent_id,
+                    case["name"],
+                    Jsonb(case["input"]),
+                    Jsonb(case["expected"]),
+                    scope.user,
+                ),
+            )
     return agent_id
 
 
@@ -109,7 +144,7 @@ async def create_agent(body: AgentCreate, scope: CurrentScope, pool: Pool) -> di
             agent_id = await _create_agent(conn, scope, body)
         except errors.UniqueViolation as exc:
             raise HTTPException(status.HTTP_409_CONFLICT, "An agent with this slug exists") from exc
-        return await _get_agent(conn, scope, agent_id)
+        return await _require_agent(conn, scope, agent_id)
 
 
 @router.post("/agents/sample", status_code=status.HTTP_201_CREATED)
@@ -125,15 +160,15 @@ async def load_sample_agent(scope: CurrentScope, pool: Pool, response: Response)
     )
     async with pool.connection() as conn:
         try:
-            agent_id = await _create_agent(conn, scope, body)
+            agent_id = await _create_agent(conn, scope, body, sample_agent.SAMPLE_CASES)
         except errors.UniqueViolation:
             cur = await conn.execute(
                 "SELECT id FROM agents WHERE project_id = %s AND slug = %s",
                 (scope.project, sample_agent.SLUG),
             )
-            agent_id = (await cur.fetchone())["id"]
+            agent_id = (await one(cur))["id"]
             response.status_code = status.HTTP_200_OK
-        agent = await _get_agent(conn, scope, agent_id)
+        agent = await _require_agent(conn, scope, agent_id)
     return {**agent, "sample_ticket": sample_agent.SAMPLE_TICKET}
 
 
@@ -144,9 +179,9 @@ async def get_agent(agent_id: AgentId, scope: CurrentScope, pool: Pool) -> dict[
         if agent is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Agent not found")
         cur = await conn.execute(
-            "SELECT id, number, model, tools, max_steps, content_hash, system_prompt, created_at"
-            " FROM agent_versions WHERE agent_id = %s ORDER BY number DESC",
-            (agent_id,),
+            "SELECT id, number, model, tools, max_steps, content_hash, system_prompt, created_at,"
+            " id = %s AS is_live FROM agent_versions WHERE agent_id = %s ORDER BY number DESC",
+            (agent["live_version_id"], agent_id),
         )
         return {**agent, "versions": await cur.fetchall()}
 
@@ -170,9 +205,10 @@ async def start_run(
         if scope.is_demo:
             limit = get_settings().demo_run_limit
             cur = await conn.execute(
-                "SELECT count(*) AS n FROM runs WHERE created_by = %s", (scope.user,)
+                "SELECT count(*) AS n FROM runs WHERE created_by = %s AND eval_id IS NULL",
+                (scope.user,),
             )
-            if (await cur.fetchone())["n"] >= limit:
+            if (await one(cur))["n"] >= limit:
                 raise HTTPException(
                     status.HTTP_429_TOO_MANY_REQUESTS,
                     f"Demo sessions are limited to {limit} runs. Sign in to keep going.",

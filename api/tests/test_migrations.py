@@ -94,6 +94,7 @@ def test_migrations_apply_once_and_are_recorded(db_url: str):
             )
         }
     assert {"agents", "agent_versions", "runs", "spans", "schema_migrations"} <= tables
+    assert {"eval_cases", "eval_runs", "eval_results", "promotions"} <= tables
 
 
 def test_agent_and_live_version_insert_in_one_transaction(conn):
@@ -209,3 +210,71 @@ def test_unknown_cost_is_null_not_zero(conn):
 
 def test_admin_url_targets_postgres_db():
     assert conninfo_to_dict(_admin_url())["dbname"] == "postgres"
+
+
+# ---------------------------------------------------------------- 002: release loop
+
+
+def seed_v2(conn: psycopg.Connection, agent_id: str) -> str:
+    version_id = f"ver_{uuid.uuid4().hex[:8]}"
+    conn.execute(
+        "INSERT INTO agent_versions (id, agent_id, number, system_prompt, model, max_steps,"
+        " content_hash, created_by) VALUES (%s, %s, 2, 'p2', 'fake-triage', 6, 'h2', 'u')",
+        (version_id, agent_id),
+    )
+    return version_id
+
+
+def seed_eval(conn: psycopg.Connection, agent_id: str, cand: str, base: str) -> str:
+    eval_id = f"evr_{uuid.uuid4().hex[:8]}"
+    conn.execute(
+        "INSERT INTO eval_runs (id, project_id, agent_id, candidate_version_id,"
+        " baseline_version_id, created_by) VALUES (%s, 'prj_a', %s, %s, %s, 'u')",
+        (eval_id, agent_id, cand, base),
+    )
+    return eval_id
+
+
+def test_an_eval_compares_two_different_versions(conn):
+    agent_id, v1 = seed_agent(conn)
+    with pytest.raises(errors.CheckViolation):
+        seed_eval(conn, agent_id, v1, v1)
+
+
+def test_an_eval_has_a_verdict_exactly_when_done(conn):
+    agent_id, v1 = seed_agent(conn)
+    eval_id = seed_eval(conn, agent_id, seed_v2(conn, agent_id), v1)
+    with pytest.raises(errors.CheckViolation), conn.transaction():
+        conn.execute(
+            "UPDATE eval_runs SET status = 'done', finished_at = now() WHERE id = %s", (eval_id,)
+        )
+    with pytest.raises(errors.CheckViolation), conn.transaction():
+        conn.execute("UPDATE eval_runs SET verdict = 'pass' WHERE id = %s", (eval_id,))
+    conn.execute(
+        "UPDATE eval_runs SET status = 'done', verdict = 'pass', finished_at = now() WHERE id = %s",
+        (eval_id,),
+    )
+
+
+def test_a_run_becomes_a_case_at_most_once(conn):
+    agent_id, v1 = seed_agent(conn)
+    run_id = seed_run(conn, agent_id, v1)
+    insert = (
+        "INSERT INTO eval_cases (id, project_id, agent_id, name, input, expected, source_run_id,"
+        " created_by) VALUES (%s, 'prj_a', %s, 'n', '{}', '{}', %s, 'u')"
+    )
+    conn.execute(insert, ("case_1", agent_id, run_id))
+    with pytest.raises(errors.UniqueViolation):
+        conn.execute(insert, ("case_2", agent_id, run_id))
+
+
+def test_a_promotion_needs_an_eval_but_a_rollback_does_not(conn):
+    agent_id, v1 = seed_agent(conn)
+    v2 = seed_v2(conn, agent_id)
+    insert = (
+        "INSERT INTO promotions (id, agent_id, kind, from_version_id, to_version_id, created_by)"
+        " VALUES (%s, %s, %s, %s, %s, 'u')"
+    )
+    with pytest.raises(errors.CheckViolation), conn.transaction():
+        conn.execute(insert, ("prm_1", agent_id, "promote", v1, v2))
+    conn.execute(insert, ("prm_2", agent_id, "rollback", v2, v1))

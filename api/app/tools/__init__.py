@@ -2,7 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ValidationError
 
@@ -15,6 +15,9 @@ class Tool:
     spec: ToolSpec
     args_model: type[BaseModel]
     fn: Callable[[Any], dict[str, Any]]
+    # high = changes something outside the agent (an account, a ticket). The approval
+    # policy (app/runtime/approval.py) decides whether a high-risk call may run.
+    risk: Literal["low", "high"] = "low"
 
     def run(self, raw_args: dict[str, Any]) -> dict[str, Any]:
         """Validates arguments, then runs. Raises ToolArgsError on bad arguments."""

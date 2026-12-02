@@ -12,7 +12,8 @@ RunId = Annotated[str, Path(pattern=r"^run_[0-9a-f]{12}$")]
 
 RUN_SELECT = """
 SELECT r.id, r.status, r.agent_id, a.name AS agent_name, a.slug AS agent_slug,
-       v.number AS version, v.model, r.input, r.output, r.error_code, r.error_message,
+       r.version_id, r.eval_id, v.number AS version, v.model,
+       r.input, r.output, r.error_code, r.error_message,
        r.input_tokens, r.output_tokens,
        -- JSON number for clients; the column keeps exact numeric(12,6).
        r.cost_usd::float8 AS cost_usd,
@@ -31,7 +32,8 @@ async def list_runs(
     agent_id: Annotated[str | None, Query(pattern=r"^agt_[0-9a-f]{12}$")] = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> dict[str, Any]:
-    where, params = "r.project_id = %s", [scope.project]
+    # Eval runs are not traffic; they're listed on their eval's page.
+    where, params = "r.project_id = %s AND r.eval_id IS NULL", [scope.project]
     if agent_id:
         where += " AND r.agent_id = %s"
         params.append(agent_id)

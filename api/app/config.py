@@ -33,6 +33,8 @@ class Settings(BaseSettings):
 
     # Public demo: runs allowed per demo session (the plan's Day 1 cap).
     demo_run_limit: int = 5
+    # Evals per demo session. Each runs every case twice (candidate and live).
+    demo_eval_limit: int = 3
 
 
 @lru_cache

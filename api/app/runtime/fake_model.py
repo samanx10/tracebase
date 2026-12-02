@@ -4,6 +4,12 @@ It behaves like a well-prompted triage model: first it searches the runbooks wit
 the ticket text, then it answers with a TriageResult citing the best match. Same
 input, same output, every time, so traces and evals are reproducible without a
 network or a bill. It is labelled `fake-triage` everywhere it appears.
+
+It reads two things from the system prompt, so a prompt change can make it better
+or worse and the eval gate has something real to catch offline:
+- it searches the runbooks only if the prompt mentions runbooks;
+- it only uses categories the prompt names (all of them if it names none).
+Delete "security" from the sample prompt and phishing tickets become "other".
 """
 
 import json
@@ -47,10 +53,21 @@ def _ticket(messages: Sequence[Message]) -> str:
     return first.text if first else ""
 
 
-def classify(ticket: str) -> tuple[str, str]:
+def allowed_categories(system: str) -> set[str] | None:
+    """Categories the prompt names, or None when it names none (then all are allowed)."""
+    named = {name for name, _ in CATEGORY_KEYWORDS if re.search(rf"\b{name}\b", system, re.I)}
+    return named or None
+
+
+def classify(ticket: str, allowed: set[str] | None = None) -> tuple[str, str]:
     text = ticket.lower()
     category = next(
-        (name for name, words in CATEGORY_KEYWORDS if any(w in text for w in words)), "other"
+        (
+            name
+            for name, words in CATEGORY_KEYWORDS
+            if (allowed is None or name in allowed) and any(w in text for w in words)
+        ),
+        "other",
     )
     if any(w in text for w in URGENT):
         priority = "P1"
@@ -75,7 +92,8 @@ class FakeModelClient:
         searched = any(isinstance(m, ToolResultMessage) for m in messages)
         ticket = _ticket(messages)
 
-        if "search_runbooks" in tool_names and not searched:
+        wants_search = re.search(r"\brunbooks?\b", system, re.I) is not None
+        if "search_runbooks" in tool_names and wants_search and not searched:
             query = re.sub(r"\s+", " ", ticket.removeprefix("Ticket:")).strip()[:300]
             call = ToolCall(id="call_1", name="search_runbooks", args={"query": query})
             return ModelTurn(
@@ -85,7 +103,7 @@ class FakeModelClient:
                 model=model,
             )
 
-        answer = json.dumps(self._answer(ticket, messages))
+        answer = json.dumps(self._answer(ticket, messages, allowed_categories(system)))
         return ModelTurn(
             text=answer,
             tool_calls=(),
@@ -93,8 +111,10 @@ class FakeModelClient:
             model=model,
         )
 
-    def _answer(self, ticket: str, messages: Sequence[Message]) -> dict[str, object]:
-        category, priority = classify(ticket)
+    def _answer(
+        self, ticket: str, messages: Sequence[Message], allowed: set[str] | None
+    ) -> dict[str, object]:
+        category, priority = classify(ticket, allowed)
         results: list[dict[str, object]] = []
         for m in messages:
             if isinstance(m, ToolResultMessage) and m.call.name == "search_runbooks":

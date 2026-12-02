@@ -4,13 +4,13 @@ from dataclasses import dataclass
 from typing import Annotated
 
 from fastapi import Depends, HTTPException, Request, status
-from psycopg_pool import AsyncConnectionPool
 
 from app.auth import Principal, current_principal
+from app.db import DbPool
 from app.runtime.model import ModelRouter
 
 
-def get_pool(request: Request) -> AsyncConnectionPool:
+def get_pool(request: Request) -> DbPool:
     return request.app.state.pool
 
 
@@ -38,6 +38,6 @@ def require_scope(principal: Annotated[Principal, Depends(current_principal)]) -
     return Scope(project=principal.workspace, user=principal.sub, role=principal.role)
 
 
-Pool = Annotated[AsyncConnectionPool, Depends(get_pool)]
+Pool = Annotated[DbPool, Depends(get_pool)]
 Models = Annotated[ModelRouter, Depends(get_models)]
 CurrentScope = Annotated[Scope, Depends(require_scope)]

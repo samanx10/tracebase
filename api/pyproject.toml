@@ -17,6 +17,7 @@ dev = [
     "pytest>=8.3",
     "httpx>=0.28",
     "ruff>=0.8",
+    "pyright>=1.1.414",
 ]
 
 [tool.ruff]
@@ -29,3 +30,11 @@ select = ["E", "F", "I", "B", "UP", "SIM"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+
+[tool.pyright]
+# Production code only for now; tests are exercised by pytest (typing them is a TODO in STATUS.md).
+include = ["app"]
+venvPath = "."
+venv = ".venv"
+pythonVersion = "3.12"
+typeCheckingMode = "standard"

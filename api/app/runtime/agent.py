@@ -12,8 +12,9 @@ from decimal import Decimal
 from typing import Any
 
 from psycopg.types.json import Jsonb
-from psycopg_pool import AsyncConnectionPool
 
+from app.db import DbPool, one
+from app.runtime.approval import decide
 from app.runtime.model import (
     ModelError,
     ModelRouter,
@@ -60,7 +61,7 @@ class Totals:
         self.cost = None if cost is None or self.cost is None else self.cost + cost
 
 
-async def execute_run(pool: AsyncConnectionPool, models: ModelRouter, run_id: str) -> None:
+async def execute_run(pool: DbPool, models: ModelRouter, run_id: str) -> None:
     async with pool.connection() as conn:
         # Claim: only a queued run moves to running, so a double trigger runs it once.
         cur = await conn.execute(
@@ -76,7 +77,7 @@ async def execute_run(pool: AsyncConnectionPool, models: ModelRouter, run_id: st
             " WHERE id = %s",
             (claimed["version_id"],),
         )
-        version = await cur.fetchone()
+        version = await one(cur)
 
     spans = SpanWriter(pool, run_id)
     totals = Totals()
@@ -207,16 +208,22 @@ async def _run_tool(
         result: dict[str, Any] = {"error": "tool_not_available", "tool": call.name}
         await spans.finish(span, status="error", output=result)
         return ToolResultMessage(call, result)
+    decision = decide(tool)
+    attrs = decision.attrs(tool)
+    if not decision.allowed:
+        result = {"error": "not_approved", "tool": call.name}
+        await spans.finish(span, status="error", output=result, attrs=attrs)
+        return ToolResultMessage(call, result)
     try:
         result = tool.run(call.args)
     except ToolArgsError as exc:
         result = {"error": "invalid_args", "details": exc.errors}
-        await spans.finish(span, status="error", output=result)
+        await spans.finish(span, status="error", output=result, attrs=attrs)
         return ToolResultMessage(call, result)
     except Exception as exc:
         log.exception("tool %s failed", call.name)
         result = {"error": "tool_failed", "message": type(exc).__name__}
-        await spans.finish(span, status="error", output=result)
+        await spans.finish(span, status="error", output=result, attrs=attrs)
         return ToolResultMessage(call, result)
-    await spans.finish(span, output=result)
+    await spans.finish(span, output=result, attrs=attrs)
     return ToolResultMessage(call, result)

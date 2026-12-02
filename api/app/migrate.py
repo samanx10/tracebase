@@ -10,6 +10,7 @@ deploys starting at once take turns instead of racing.
 
 import sys
 from pathlib import Path
+from typing import LiteralString, cast
 
 import psycopg
 
@@ -39,7 +40,8 @@ def migrate(database_url: str, directory: Path = MIGRATIONS_DIR) -> list[str]:
             )
             for path in pending(conn, directory):
                 with conn.transaction():
-                    conn.execute(path.read_text(encoding="utf-8"))
+                    # Repo-owned SQL files, never user input: safe to run as a raw string.
+                    conn.execute(cast(LiteralString, path.read_text(encoding="utf-8")))
                     conn.execute(
                         "INSERT INTO schema_migrations (version) VALUES (%s)", (path.stem,)
                     )

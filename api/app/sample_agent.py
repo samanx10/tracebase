@@ -21,3 +21,26 @@ SAMPLE_TICKET = (
     "I can't connect to the VPN since this morning. It says authentication failed. "
     "I'm working from home and can't reach the file server."
 )
+
+# Seeded with the agent so the 3-case eval works on first load (Day 3, F8).
+# One per category the sample prompt must keep handling.
+SAMPLE_CASES: list[dict[str, object]] = [
+    {
+        "name": "VPN authentication failure",
+        "input": {"ticket": SAMPLE_TICKET},
+        "expected": {"category": "network"},
+    },
+    {
+        "name": "Locked out after failed logins",
+        "input": {"ticket": "My account is locked after too many failed logins. I can't log in."},
+        "expected": {"category": "access"},
+    },
+    {
+        "name": "Phishing email reported",
+        "input": {
+            "ticket": "I got a suspicious email asking me to confirm my payroll details."
+            " I clicked the link but didn't type anything."
+        },
+        "expected": {"category": "security"},
+    },
+]

@@ -13,7 +13,8 @@ from decimal import Decimal
 from typing import Any
 
 from psycopg.types.json import Jsonb
-from psycopg_pool import AsyncConnectionPool
+
+from app.db import DbPool
 
 
 def new_id(prefix: str) -> str:
@@ -27,7 +28,7 @@ class _Open:
 
 @dataclass
 class SpanWriter:
-    pool: AsyncConnectionPool
+    pool: DbPool
     run_id: str
     _seq: int = 0
     _open: dict[str, _Open] = field(default_factory=dict)
