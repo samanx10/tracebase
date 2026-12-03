@@ -1,4 +1,8 @@
 @import "tailwindcss";
+@import "tw-animate-css";
+
+/* The product is dark-only, so shadcn's dark: styles always apply. */
+@custom-variant dark (&:where(:root, :root *));
 
 /*
  * Tracebase design tokens (see ../../DESIGN.md).
@@ -29,6 +33,16 @@
   --color-pass: #4fd58a;
   --color-fail: #ff665c;
   --color-danger: var(--color-fail);
+  /* App-only tokens (UI-OVERHAUL-PLAN 3.2). Registered here so the utilities exist;
+     the landing page never uses them. */
+  --color-active: #1b1f24;
+  --color-line-hover: #3b414a;
+  --color-faint: #4a5059;
+  --color-accent-soft: rgb(138 216 255 / 0.1);
+  --color-accent-line: rgb(138 216 255 / 0.32);
+  --color-pass-soft: rgb(79 213 138 / 0.12);
+  --color-fail-soft: rgb(255 102 92 / 0.12);
+  --color-warn: #e2b34e;
 
   --radius-*: initial;
   --radius-xs: 4px;
@@ -43,6 +57,8 @@
   --text-2xs--line-height: 1rem;
   --text-xs: 0.75rem;
   --text-xs--line-height: 1rem;
+  --text-13: 0.8125rem;
+  --text-13--line-height: 1.25rem;
   --text-sm: 0.875rem;
   --text-sm--line-height: 1.25rem;
   --text-base: 1rem;
@@ -96,6 +112,112 @@
   --font-sans: var(--font-host-grotesk), ui-sans-serif, system-ui, sans-serif;
   --font-display: var(--font-host-grotesk), ui-sans-serif, system-ui, sans-serif;
   --font-mono: var(--font-geist-mono), ui-monospace, "SFMono-Regular", monospace;
+}
+
+/*
+ * shadcn/ui names, mapped onto the tokens above. Plain @theme (not inline), so the
+ * utilities read CSS variables that the `.app` scope below can re-declare.
+ * `muted` and `accent` keep their Tracebase meaning (grey text, ice blue), so the
+ * copied components use `raised` where shadcn would use bg-muted / bg-accent.
+ */
+@theme {
+  --color-black: #000;
+  --color-white: #fff;
+  --color-background: var(--color-bg);
+  --color-foreground: var(--color-fg);
+  --color-card: var(--color-bg);
+  --color-card-foreground: var(--color-fg);
+  --color-popover: var(--color-raised);
+  --color-popover-foreground: var(--color-fg);
+  --color-primary: var(--color-fg);
+  --color-primary-foreground: var(--color-bg);
+  --color-secondary: var(--color-raised);
+  --color-secondary-foreground: var(--color-fg);
+  --color-muted-foreground: var(--color-muted);
+  --color-destructive: var(--color-fail);
+  --color-border: var(--color-line);
+  --color-input: var(--color-line-strong);
+  --color-ring: var(--color-accent);
+  --color-sidebar: var(--color-bg);
+  --color-sidebar-foreground: var(--color-muted);
+  --color-sidebar-primary: var(--color-accent);
+  --color-sidebar-primary-foreground: var(--color-on-accent);
+  --color-sidebar-accent: var(--color-active);
+  --color-sidebar-accent-foreground: var(--color-fg);
+  --color-sidebar-border: var(--color-line);
+  --color-sidebar-ring: var(--color-accent);
+
+  --ease-out: cubic-bezier(0.2, 0, 0, 1);
+}
+
+/*
+ * The signed-in app ("Instrument", docs/UI-OVERHAUL-PLAN.md section 3). One class on the
+ * AppShell root (and on every portalled popover, dialog and toast) re-declares the tokens
+ * for that subtree, so the landing, auth and legal pages are untouched.
+ * Values are re-declared here (not just inherited) because a custom property that
+ * references another is resolved where it is declared.
+ */
+.app {
+  --color-bg: #07080a;
+  --color-surface: #0d0f12;
+  --color-raised: #14171b;
+  --color-active: #1b1f24;
+  --color-line: #1c2025;
+  --color-line-strong: #2a2f36;
+  --color-line-hover: #3b414a;
+  --color-fg: #edeff2;
+  --color-muted: #a0a7b1;
+  --color-dim: #767d88;
+  --color-faint: #4a5059;
+
+  --color-background: var(--color-bg);
+  --color-foreground: var(--color-fg);
+  --color-card: var(--color-bg);
+  --color-card-foreground: var(--color-fg);
+  --color-popover: var(--color-raised);
+  --color-popover-foreground: var(--color-fg);
+  --color-primary: var(--color-fg);
+  --color-primary-foreground: var(--color-bg);
+  --color-secondary: var(--color-raised);
+  --color-secondary-foreground: var(--color-fg);
+  --color-muted-foreground: var(--color-muted);
+  --color-border: var(--color-line);
+  --color-input: var(--color-line-strong);
+  --color-sidebar: var(--color-bg);
+  --color-sidebar-foreground: var(--color-muted);
+  --color-sidebar-accent: var(--color-active);
+  --color-sidebar-accent-foreground: var(--color-fg);
+  --color-sidebar-border: var(--color-line);
+
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  /* The kit's 28px xl is landing-sized; in the app the largest text is 24px. */
+  --text-xl: 1.5rem;
+  --text-xl--line-height: 2rem;
+
+  --dur-1: 100ms;
+  --dur-2: 160ms;
+  --dur-3: 220ms;
+
+  font-family: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  background-color: var(--color-bg);
+  color: var(--color-fg);
+}
+
+.app svg.lucide {
+  stroke-width: 1.5;
+}
+
+/* Numbers line up in tables and stats. */
+.app td,
+.app .tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.app :focus-visible {
+  outline-offset: 2px;
 }
 
 @layer base {

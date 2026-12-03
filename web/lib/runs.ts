@@ -19,6 +19,9 @@ export type RunSummary = {
   status: RunStatus;
   agent_id: string;
   agent_name: string;
+  version_id: string;
+  /** Set when an eval made this run; such runs aren't traffic. */
+  eval_id: string | null;
   version: number;
   model: string;
   input: { ticket: string };
@@ -30,6 +33,9 @@ export type RunSummary = {
   /** null = a model in the run has no price: unknown, not free. */
   cost_usd: number | null;
   created_at: string;
+  /** Set once the run is claimed / finishes; duration_ms is the difference. */
+  started_at: string | null;
+  finished_at: string | null;
   duration_ms: number | null;
 };
 
@@ -40,6 +46,8 @@ export type Span = {
   kind: "agent" | "llm" | "tool";
   name: string;
   status: "running" | "ok" | "error";
+  started_at: string;
+  ended_at: string | null;
   duration_ms: number | null;
   offset_ms: number;
   input: unknown;

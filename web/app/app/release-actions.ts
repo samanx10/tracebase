@@ -1,0 +1,95 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
+
+import { apiPost } from "@/lib/api";
+import { CATEGORIES, type Category } from "@/lib/release";
+import { requireUser } from "@/lib/session";
+
+import type { ActionState } from "./run-actions";
+
+// Ids are checked here too, so nothing user-typed lands in an API path unvalidated.
+const AGENT_ID = /^agt_[0-9a-f]{12}$/;
+const RUN_ID = /^run_[0-9a-f]{12}$/;
+const VERSION_ID = /^ver_[0-9a-f]{12}$/;
+const EVAL_ID = /^evr_[0-9a-f]{12}$/;
+
+const field = (form: FormData, name: string) => String(form.get(name) ?? "").trim();
+
+/** F6: a run becomes a regression case with the category a correct answer has. */
+export async function saveCase(_prev: ActionState, form: FormData): Promise<ActionState> {
+  const agentId = field(form, "agentId");
+  const runId = field(form, "runId");
+  const category = field(form, "category") as Category;
+  await requireUser(`/app/runs/${runId}`);
+  if (!AGENT_ID.test(agentId) || !RUN_ID.test(runId)) return { error: "Unknown run." };
+  if (!CATEGORIES.includes(category)) return { error: "Pick a category." };
+
+  const result = await apiPost(`/agents/${agentId}/cases`, { run_id: runId, expected_category: category });
+  if (!result.ok) return { error: result.error };
+  revalidatePath(`/app/runs/${runId}`);
+  revalidatePath(`/app/agents/${agentId}`);
+  return { error: null, done: true };
+}
+
+/** F7: a new immutable version. It isn't live until it passes an eval and is promoted. */
+export async function createVersion(_prev: ActionState, form: FormData): Promise<ActionState> {
+  const agentId = field(form, "agentId");
+  await requireUser(`/app/agents/${agentId}`);
+  if (!AGENT_ID.test(agentId)) return { error: "Unknown agent." };
+  const systemPrompt = field(form, "systemPrompt");
+  const model = field(form, "model");
+  const maxSteps = Number(field(form, "maxSteps"));
+  const tools = form.getAll("tools").map(String);
+  if (!systemPrompt) return { error: "The prompt can't be empty." };
+  if (!Number.isInteger(maxSteps) || maxSteps < 1 || maxSteps > 20) {
+    return { error: "Max steps must be between 1 and 20." };
+  }
+
+  const result = await apiPost(`/agents/${agentId}/versions`, {
+    system_prompt: systemPrompt,
+    model,
+    tools,
+    max_steps: maxSteps,
+  });
+  if (!result.ok) return { error: result.error };
+  revalidatePath(`/app/agents/${agentId}`);
+  return { error: null, done: true };
+}
+
+/** F8: eval a candidate against the live version. Lands on the eval page. */
+export async function startEval(_prev: ActionState, form: FormData): Promise<ActionState> {
+  const agentId = field(form, "agentId");
+  const versionId = field(form, "versionId");
+  await requireUser(`/app/agents/${agentId}`);
+  if (!AGENT_ID.test(agentId) || !VERSION_ID.test(versionId)) return { error: "Unknown version." };
+
+  const result = await apiPost<{ id: string }>(`/agents/${agentId}/evals`, { candidate_version_id: versionId });
+  if (!result.ok) return { error: result.error };
+  redirect(`/app/evals/${result.data.id}`);
+}
+
+/** F10: flip the live pointer to a candidate that passed the gate. */
+export async function promote(_prev: ActionState, form: FormData): Promise<ActionState> {
+  const agentId = field(form, "agentId");
+  const evalId = field(form, "evalId");
+  await requireUser(`/app/evals/${evalId}`);
+  if (!AGENT_ID.test(agentId) || !EVAL_ID.test(evalId)) return { error: "Unknown eval." };
+
+  const result = await apiPost(`/agents/${agentId}/promote`, { eval_id: evalId });
+  if (!result.ok) return { error: result.error };
+  redirect(`/app/agents/${agentId}`);
+}
+
+/** F10: undo the promotion that made the current version live. */
+export async function rollback(_prev: ActionState, form: FormData): Promise<ActionState> {
+  const agentId = field(form, "agentId");
+  await requireUser(`/app/agents/${agentId}`);
+  if (!AGENT_ID.test(agentId)) return { error: "Unknown agent." };
+
+  const result = await apiPost(`/agents/${agentId}/rollback`);
+  if (!result.ok) return { error: result.error };
+  revalidatePath(`/app/agents/${agentId}`);
+  return { error: null, done: true };
+}

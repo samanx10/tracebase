@@ -1,0 +1,55 @@
+"use client";
+
+import { Check } from "lucide-react";
+import { useActionState } from "react";
+
+import { saveCase } from "@/app/app/release-actions";
+import { Button } from "@/components/ui/button";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { CATEGORIES, type Category } from "@/lib/release";
+
+/**
+ * F6. The expected category defaults to what the agent answered, but the point is
+ * to correct it when the agent was wrong: that's how a bad run becomes a test.
+ */
+export function SaveCaseForm({ agentId, runId, suggested }: { agentId: string; runId: string; suggested: Category | null }) {
+  const [state, action, pending] = useActionState(saveCase, { error: null });
+  if (state.done) {
+    return (
+      <p className="flex items-center gap-2 text-sm text-fg">
+        <Check className="size-4 text-pass" />
+        Saved. Every eval of this agent now checks this ticket.
+      </p>
+    );
+  }
+  return (
+    <form action={action} className="flex flex-wrap items-end gap-3">
+      <input type="hidden" name="agentId" value={agentId} />
+      <input type="hidden" name="runId" value={runId} />
+      <div className="flex flex-col gap-1.5">
+        <Label htmlFor={`category-${runId}`} className="text-xs font-normal text-muted">
+          Correct category
+        </Label>
+        <Select name="category" defaultValue={suggested ?? "other"}>
+          <SelectTrigger id={`category-${runId}`} className="w-44 border-line-strong font-mono text-sm">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {CATEGORIES.map((c) => (
+              <SelectItem key={c} value={c} className="font-mono">
+                {c}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
+      <Button type="submit" variant="secondary" disabled={pending}>
+        {pending ? "Saving…" : "Save as case"}
+      </Button>
+      <p role="alert" className="w-full text-sm text-danger empty:hidden">
+        {state.error}
+      </p>
+    </form>
+  );
+}

@@ -6,7 +6,7 @@ import { apiPost } from "@/lib/api";
 import type { Agent } from "@/lib/runs";
 import { requireUser } from "@/lib/session";
 
-export type ActionState = { error: string | null };
+export type ActionState = { error: string | null; done?: boolean };
 
 export async function loadSampleAgent(): Promise<void> {
   await requireUser("/app");

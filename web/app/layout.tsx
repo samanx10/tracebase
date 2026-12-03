@@ -1,11 +1,18 @@
 import type { Metadata, Viewport } from "next";
-import { Geist_Mono, Host_Grotesk } from "next/font/google";
+import { Geist, Geist_Mono, Host_Grotesk } from "next/font/google";
 import { site } from "@/lib/site";
 import "./globals.css";
 
 // Host Grotesk carries UI, body and display; Geist Mono carries ids, numbers and code.
 const hostGrotesk = Host_Grotesk({
   variable: "--font-host-grotesk",
+  subsets: ["latin"],
+  display: "swap",
+});
+
+// Geist Sans carries the signed-in app (the `.app` scope in globals.css); the landing keeps Host Grotesk.
+const geistSans = Geist({
+  variable: "--font-geist-sans",
   subsets: ["latin"],
   display: "swap",
 });
@@ -38,7 +45,7 @@ export const viewport: Viewport = {
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html lang="en" className={`${hostGrotesk.variable} ${geistMono.variable} antialiased`}>
+    <html lang="en" className={`${hostGrotesk.variable} ${geistSans.variable} ${geistMono.variable} antialiased`}>
       <body className="min-h-dvh bg-bg font-sans text-fg">
         <a
           href="#main"

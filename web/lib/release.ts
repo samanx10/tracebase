@@ -1,0 +1,101 @@
+/** Shapes returned by the release-loop API (api/app/release.py, api/app/metrics.py). */
+
+import type { Agent } from "@/lib/runs";
+
+export const CATEGORIES = ["access", "network", "hardware", "software", "security", "other"] as const;
+export type Category = (typeof CATEGORIES)[number];
+
+export type Version = {
+  id: string;
+  number: number;
+  model: string;
+  tools: string[];
+  max_steps: number;
+  content_hash: string;
+  system_prompt: string;
+  created_at: string;
+  is_live: boolean;
+};
+
+export type AgentDetail = Agent & {
+  live_version_id: string | null;
+  max_steps: number | null;
+  case_count: number;
+  versions: Version[];
+};
+
+export type EvalCase = {
+  id: string;
+  name: string;
+  input: { ticket: string };
+  expected: { category: Category };
+  source_run_id: string | null;
+  created_at: string;
+};
+
+export type EvalStatus = "queued" | "running" | "done" | "error";
+
+export type EvalSummary = {
+  id: string;
+  agent_id: string;
+  status: EvalStatus;
+  verdict: "pass" | "fail" | null;
+  reasons: string[];
+  case_count: number;
+  error_message: string | null;
+  candidate_score: number | null;
+  baseline_score: number | null;
+  candidate_version_id: string;
+  candidate_version: number;
+  baseline_version_id: string;
+  baseline_version: number;
+  created_at: string;
+  finished_at: string | null;
+  promotable: boolean;
+};
+
+export type ScoreDetail = { expected: string; got: string | null; run_status?: string };
+
+export type EvalCaseResult = {
+  case_id: string;
+  name: string;
+  expected: { category: Category };
+  candidate_score: number | null;
+  candidate_detail: ScoreDetail | null;
+  candidate_run_id: string | null;
+  baseline_score: number | null;
+  baseline_detail: ScoreDetail | null;
+  baseline_run_id: string | null;
+};
+
+export type EvalDetail = EvalSummary & { results: EvalCaseResult[] };
+
+export type Promotion = {
+  id: string;
+  kind: "promote" | "rollback";
+  eval_id: string | null;
+  created_at: string;
+  from_version: number;
+  to_version: number;
+};
+
+export type VersionMetrics = {
+  agent_id: string;
+  agent_name: string;
+  version_id: string;
+  version: number;
+  model: string;
+  is_live: boolean;
+  runs: number;
+  succeeded: number;
+  failed: number;
+  success_rate: number | null;
+  p50_ms: number | null;
+  p95_ms: number | null;
+  avg_tokens: number;
+  /** null = some run's cost is unknown. */
+  cost_usd: number | null;
+  last_run_at: string;
+};
+
+export const isEvalActive = (status: EvalStatus) => status === "queued" || status === "running";
