@@ -29,7 +29,7 @@ Durable agent runs, per-span cost traces, and a regression gate that blocks the 
 
 <br />
 
-[**Live Demo**](https://tracebase.samanp.xyz) · [**Architecture**](#architecture) · [**Design Decisions**](#design-decisions) · [**ADRs**](docs/adr) · [**Local Setup**](docs/DEVELOPMENT.md) · [**Works with Conduit**](https://github.com/SamanPandey-in/conduit) · [**Recruiter?**](#recruiter)
+[**Live Demo**](https://tracebase.samanp.xyz) · [**Architecture**](#architecture) · [**Design Decisions**](#design-decisions) · [**ADRs**](docs/adr) · [**Local Setup**](docs/DEVELOPMENT.md) · [**Works with Conduit**](https://github.com/samanx10/conduit) · [**Recruiter?**](#recruiter)
 
 <br />
 
@@ -286,9 +286,9 @@ MIT — see [LICENSE](LICENSE).
 # Recruiter
 <div align="center">
 
-Built by [Saman Pandey](https://github.com/SamanPandey-in)  
+Built by [Saman Pandey](https://github.com/samanx10)  
 Computer Science, VESIT Mumbai
 
-*If you're reading this as a recruiter: the interesting parts are the crash-safe Postgres queue with idempotent tool calls, the contextvar trace tree, and a gate that judges reliability across trials instead of one lucky run. It pairs with [Conduit](https://github.com/SamanPandey-in/conduit), the MCP gateway its agent calls through. <a href="mailto:samanp.work@gmail.com">Send Email</a> to `samanp.work@gmail.com` for a walkthrough.*
+*If you're reading this as a recruiter: the interesting parts are the crash-safe Postgres queue with idempotent tool calls, the contextvar trace tree, and a gate that judges reliability across trials instead of one lucky run. It pairs with [Conduit](https://github.com/samanx10/conduit), the MCP gateway its agent calls through. <a href="mailto:samanp.work@gmail.com">Send Email</a> to `samanp.work@gmail.com` for a walkthrough.*
 
 </div>

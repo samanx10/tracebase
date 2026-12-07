@@ -1,6 +1,6 @@
 // Single source for site-wide URLs and identity. Kit components (footer, legal
 // pages, robots, sitemap) read `name`, `url`, `links`, `author` and `legal`.
-const github = "https://github.com/SamanPandey-in/tracebase"; // TODO(user): confirm the repo name once it's public.
+const github = "https://github.com/samanx10/tracebase"; // TODO(user): confirm the repo name once it's public.
 
 export const site = {
   name: "Tracebase",
@@ -21,7 +21,7 @@ export const site = {
     adrs: `${github}/tree/main/docs/adr`,
     contact: "mailto:tracebase@samanp.xyz", // TODO(user): confirm this mailbox exists.
   },
-  author: { name: "Saman Pandey", url: "https://github.com/SamanPandey-in" },
+  author: { name: "Saman Pandey", url: "https://github.com/samanx10" },
   // Bump when /privacy or /terms change materially (ISO date).
   legal: { updated: "2026-11-24", email: "tracebase@samanp.xyz" },
 } as const;

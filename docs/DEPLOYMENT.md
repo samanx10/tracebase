@@ -33,7 +33,7 @@ first time; after that, a release is one command (`bash deploy/gcp/deploy.sh`).
 | **Google Cloud** project with billing | Everything above | Pay as you go; ~$10–15/month idle (Cloud SQL) | console.cloud.google.com → New project. Then Billing → link a billing account |
 | **gcloud CLI** on your machine | Running the scripts | Free | cloud.google.com/sdk/docs/install |
 | **Cloud SQL Auth Proxy** | One-off auth-table migration from your laptop | Free | cloud.google.com/sql/docs/postgres/sql-proxy |
-| **GitHub** repo | Code + CI (already: SamanPandey-in/tracebase) | Free for public repos | — |
+| **GitHub** repo | Code + CI (already: samanx10/tracebase) | Free for public repos | — |
 | **Google OAuth client** (optional) | "Continue with Google" | Free | Google Cloud console → APIs & Services → OAuth consent screen, then Credentials |
 | **GitHub OAuth app** (optional) | "Continue with GitHub" | Free | github.com/settings/developers → New OAuth App |
 | **Resend** (needed for email sign-up) | Confirmation and password-reset email | Free tier: 3,000 emails/month | resend.com → add and verify a domain you own → API key |
