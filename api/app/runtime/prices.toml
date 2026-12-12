@@ -4,14 +4,40 @@
 # unpriced model must not look free. Copy the current numbers from
 # https://cloud.google.com/vertex-ai/generative-ai/pricing when you enable a model,
 # and note the date you checked them.
+#
+# Rates are Vertex AI Standard tier, global endpoint (deploy.sh sets
+# GOOGLE_CLOUD_LOCATION=global), text input, prompts under 200K tokens. Not modelled:
+# the >200K long-context rate, Priority and Flex/Batch tiers, non-global endpoints
+# (about 10% more), and cache-write or storage charges. Gemini 2.5 models retired on
+# 2026-10-20 and are left out on purpose: they would report a price for a model that
+# no longer serves.
 
 [models."fake-triage"]
 input = 0.0
 cached_input = 0.0
 output = 0.0
 
-# Example, fill from the pricing page before use (checked: YYYY-MM-DD):
-# [models."gemini-2.5-flash"]
-# input = 0.0
-# cached_input = 0.0
-# output = 0.0
+# Checked: 2026-12-12.
+[models."gemini-3.5-flash"]
+input = 1.50
+cached_input = 0.15
+output = 9.00
+
+# Checked: 2026-12-12.
+[models."gemini-3.5-flash-lite"]
+input = 0.30
+cached_input = 0.03
+output = 2.50
+
+# Checked: 2026-12-12.
+[models."gemini-3.1-flash-lite"]
+input = 0.25
+cached_input = 0.025
+output = 1.50
+
+# Checked: 2026-12-12. Standard price from 2027-01-01. Until 2026-12-31 Google bills
+# introductory rates (0.75 / 0.075 / 3.75), so costs recorded before then read high.
+[models."gemini-3.8-flash"]
+input = 1.50
+cached_input = 0.15
+output = 7.50
