@@ -36,6 +36,16 @@ class Settings(BaseSettings):
     # Evals per demo session. Each runs every case twice (candidate and live).
     demo_eval_limit: int = 3
 
+    # Job queue worker (app/worker.py). Embedded in the API process unless disabled;
+    # `python -m app.worker` runs one on its own either way.
+    worker_enabled: bool = True
+    worker_concurrency: int = 4
+    worker_poll_seconds: float = 1.0
+    # A job whose worker stops heartbeating is resumed by another after this long.
+    job_lease_seconds: int = 30
+    # Cloud Run allows 10 s between SIGTERM and SIGKILL.
+    worker_shutdown_grace_seconds: float = 8.0
+
 
 @lru_cache
 def get_settings() -> Settings:

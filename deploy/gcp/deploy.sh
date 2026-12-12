@@ -35,9 +35,9 @@ gcloud run jobs deploy "$MIGRATE_JOB" --image "$REG/api:$TAG" --region "$REGION"
 gcloud run jobs execute "$MIGRATE_JOB" --region "$REGION" --wait
 
 say "Deploying the API"
-# --no-cpu-throttling: runs execute in-process *after* the HTTP response (Day 3 stub).
-# With the default request-based billing, Cloud Run throttles CPU once the response is
-# sent and the run would stall. Day 4's job queue removes the need for this.
+# --no-cpu-throttling: the queue worker runs inside the API process (ADR-002) and works
+# between requests. With request-based billing Cloud Run throttles CPU outside requests
+# and queued runs would stall. Runs survive instance restarts either way (leases).
 gcloud run deploy "$API_SERVICE" --image "$REG/api:$TAG" --region "$REGION" \
   --service-account "$API_SA@$PROJECT_ID.iam.gserviceaccount.com" \
   --add-cloudsql-instances "$CONN" \

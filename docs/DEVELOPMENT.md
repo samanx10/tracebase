@@ -49,14 +49,16 @@ Runs use `fake-triage` by default: a deterministic offline model that searches t
 
 ```
 GOOGLE_CLOUD_PROJECT=<your project>
-SAMPLE_AGENT_MODEL=<a Gemini model id, e.g. gemini-2.5-flash>
+SAMPLE_AGENT_MODEL=<a Gemini model id, e.g. gemini-3.5-flash>
 ```
 
-then `gcloud auth application-default login`, and add the model's prices to `app/runtime/prices.toml`. Until you do, its runs show cost "unknown" rather than $0.
-
-Runs and evals execute in-process after the request returns (stub, not durable). Day 4 moves them to the Postgres job queue.
+then `gcloud auth application-default login`. Models priced in `app/runtime/prices.toml` report cost; any other model shows cost "unknown" rather than $0 until you add it.
 
 The fake reads two lines of the system prompt, so prompt changes can make it better or worse offline: it only searches when the prompt mentions runbooks, and only uses the categories the prompt names. Removing `security|` from the sample prompt is the quickest way to watch the eval gate fail.
+
+## Runs and the job queue
+
+Starting a run or an eval only queues it (a row in `jobs`, written with the run). A worker executes it: by default one runs inside the API process, so `uv run python -m app.serve` is all you need. To run workers separately, set `WORKER_ENABLED=false` in `api/.env` and start any number of `uv run python -m app.worker`. Kill a worker mid-run and another resumes the run from its last checkpoint once the lease expires (`JOB_LEASE_SECONDS`, default 30). Design: [ADR-002](adr/002-postgres-job-queue.md).
 
 ## The release loop
 
@@ -78,6 +80,7 @@ The signed-in app is built from shadcn/ui components (`web/components/ui/`) them
 | A page shows "Something went wrong", console says `ECONNREFUSED 127.0.0.1:15432` | The Postgres container stopped (it happens when Docker's VM is shut down under memory pressure) | `docker compose up -d --wait`. Data lives in a volume, nothing is lost |
 | Every page 500s, `pnpm dev` prints a Turbopack `FATAL` with `exit code 0xc0000142` | Windows couldn't start Turbopack's helper process, usually when the machine is short on memory or process resources. Not a code error | Stop the dev server, free memory, start it again. If it persists, delete `web/.next` (build cache only) and restart |
 | API won't start on Windows: `PoolTimeout`, log says psycopg can't use `ProactorEventLoop` | uvicorn picks the Proactor event loop on Windows, which psycopg's async mode can't use | Start with `uv run python -m app.serve` (pins the selector loop), not `uvicorn` directly |
+| A run stays `queued` | No worker is running: the API was started with `WORKER_ENABLED=false` and no `app.worker` process is up | Start `uv run python -m app.worker`, or unset `WORKER_ENABLED` |
 | `pnpm add` fails with `EBUSY: resource busy or locked` | The dev server holds files in `node_modules` open (Windows) | Stop `pnpm dev`, install, start it again |
 | Dev servers started from Claude Code stop by themselves | Claude Code stops idle background shells when the system is critically low on memory | Restart them; run long-lived servers in your own terminal instead |
 

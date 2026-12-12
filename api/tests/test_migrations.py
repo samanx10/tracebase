@@ -155,6 +155,7 @@ def test_unknown_run_status_is_rejected(conn):
 def test_finished_run_needs_finished_at_and_failure_needs_a_code(conn):
     agent_id, version_id = seed_agent(conn)
     run_id = seed_run(conn, agent_id, version_id)
+    conn.execute("UPDATE runs SET status = 'running' WHERE id = %s", (run_id,))
     with pytest.raises(errors.CheckViolation), conn.transaction():
         conn.execute("UPDATE runs SET status = 'succeeded' WHERE id = %s", (run_id,))
     with pytest.raises(errors.CheckViolation), conn.transaction():
@@ -244,6 +245,7 @@ def test_an_eval_compares_two_different_versions(conn):
 def test_an_eval_has_a_verdict_exactly_when_done(conn):
     agent_id, v1 = seed_agent(conn)
     eval_id = seed_eval(conn, agent_id, seed_v2(conn, agent_id), v1)
+    conn.execute("UPDATE eval_runs SET status = 'running' WHERE id = %s", (eval_id,))
     with pytest.raises(errors.CheckViolation), conn.transaction():
         conn.execute(
             "UPDATE eval_runs SET status = 'done', finished_at = now() WHERE id = %s", (eval_id,)
@@ -278,3 +280,61 @@ def test_a_promotion_needs_an_eval_but_a_rollback_does_not(conn):
     with pytest.raises(errors.CheckViolation), conn.transaction():
         conn.execute(insert, ("prm_1", agent_id, "promote", v1, v2))
     conn.execute(insert, ("prm_2", agent_id, "rollback", v2, v1))
+
+
+# ---------------------------------------------------------------- 003: durable runs
+
+
+def test_run_status_moves_only_forward(conn):
+    agent_id, v1 = seed_agent(conn)
+    run_id = seed_run(conn, agent_id, v1)
+    with pytest.raises(errors.CheckViolation, match="queued -> succeeded"), conn.transaction():
+        conn.execute(
+            "UPDATE runs SET status = 'succeeded', finished_at = now() WHERE id = %s", (run_id,)
+        )
+    conn.execute("UPDATE runs SET status = 'running' WHERE id = %s", (run_id,))
+    conn.execute(
+        "UPDATE runs SET status = 'succeeded', finished_at = now() WHERE id = %s", (run_id,)
+    )
+    # A finished run stays finished: a late or duplicate worker can't reopen it.
+    with pytest.raises(errors.CheckViolation, match="succeeded -> running"), conn.transaction():
+        conn.execute("UPDATE runs SET status = 'running' WHERE id = %s", (run_id,))
+    # Writes that don't change the status are not transitions.
+    conn.execute("UPDATE runs SET output = '{}' WHERE id = %s", (run_id,))
+
+
+def test_a_job_targets_exactly_one_run_or_eval_once(conn):
+    agent_id, v1 = seed_agent(conn)
+    run_id = seed_run(conn, agent_id, v1)
+    conn.execute("INSERT INTO jobs (id, run_id) VALUES ('job_1', %s)", (run_id,))
+    with pytest.raises(errors.UniqueViolation), conn.transaction():
+        conn.execute("INSERT INTO jobs (id, run_id) VALUES ('job_2', %s)", (run_id,))
+    with pytest.raises(errors.CheckViolation), conn.transaction():
+        conn.execute("INSERT INTO jobs (id) VALUES ('job_3')")
+
+
+def test_a_running_job_holds_a_lease(conn):
+    agent_id, v1 = seed_agent(conn)
+    conn.execute(
+        "INSERT INTO jobs (id, run_id) VALUES ('job_1', %s)", (seed_run(conn, agent_id, v1),)
+    )
+    with pytest.raises(errors.CheckViolation), conn.transaction():
+        conn.execute("UPDATE jobs SET status = 'running' WHERE id = 'job_1'")
+    conn.execute(
+        "UPDATE jobs SET status = 'running', lease_token = 't', lease_until = now()"
+        " WHERE id = 'job_1'"
+    )
+
+
+def test_a_tool_execution_is_keyed_by_its_place_in_the_run(conn):
+    agent_id, v1 = seed_agent(conn)
+    run_id = seed_run(conn, agent_id, v1)
+    insert = (
+        "INSERT INTO tool_executions (run_id, step, call_index, tool, args, status)"
+        " VALUES (%s, 1, 0, 'search_runbooks', '{}', 'started')"
+    )
+    conn.execute(insert, (run_id,))
+    with pytest.raises(errors.UniqueViolation), conn.transaction():
+        conn.execute(insert, (run_id,))
+    with pytest.raises(errors.CheckViolation), conn.transaction():
+        conn.execute("UPDATE tool_executions SET status = 'done' WHERE run_id = %s", (run_id,))

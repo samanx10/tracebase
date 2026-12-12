@@ -9,6 +9,7 @@ from decimal import Decimal
 from app.runtime.evals import Score, gate, score_case
 from app.runtime.fake_model import FakeModelClient
 from app.sample_agent import SAMPLE_CASES, SYSTEM_PROMPT
+from tests.conftest import drain
 from tests.test_runs_api import load_sample, run, use_model
 
 BROKEN_PROMPT = SYSTEM_PROMPT.replace("security|", "")
@@ -33,6 +34,7 @@ def new_version(client, agent_id: str, prompt: str) -> dict:
 def eval_of(client, agent_id: str, version_id: str) -> dict:
     res = client.post(f"/agents/{agent_id}/evals", json={"candidate_version_id": version_id})
     assert res.status_code == 202, res.text
+    drain(client)
     detail = client.get(f"/evals/{res.json()['id']}")
     assert detail.status_code == 200, detail.text
     return detail.json()

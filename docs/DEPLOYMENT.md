@@ -115,10 +115,13 @@ Run from a clean commit; the image tag is the commit hash, so you always know wh
    migration fails, the script stops here and the old version keeps serving.
 4. **Deploys the API** with its service account, the Cloud SQL socket, the database secret,
    and the web app's URL (to verify JWTs and allow CORS).
-   It runs with **`--no-cpu-throttling`**. Day 3 runs agents in-process *after* the HTTP
-   response, and Cloud Run normally throttles CPU once the response is sent. Without the
-   flag, runs would stall at `running`. It costs a little more per active instance; the
-   Day 4 job queue removes the need.
+   It runs with **`--no-cpu-throttling`**. The job-queue worker runs inside the API
+   process and works between requests; Cloud Run normally throttles CPU outside a
+   request, so without the flag queued runs would stall. It costs a little more per
+   active instance, and saves running a separate always-on worker service. Runs are
+   durable either way: if an instance dies mid-run, its lease expires and the next
+   instance resumes the run from its checkpoint (ADR-002). A run queued while every
+   instance is scaled to zero starts when the next request wakes one.
 5. **Deploys the web app** with its secrets (only those that exist: a provider without a
    secret just hides its button), `BETTER_AUTH_URL` set explicitly (behind Cloud Run's
    proxy, a wrong base URL breaks OAuth) and the API's URL.
@@ -165,7 +168,8 @@ CI doesn't deploy. Deploying stays a deliberate step you run (see "Next" below).
 | `redirect_uri_mismatch` on Google sign-in | The callback URL in the Google console doesn't match `<WEB_URL>/api/auth/callback/google` exactly (scheme, host, path) |
 | Web app loads but every app page says the API isn't reachable | API not deployed yet or crashed: `gcloud run services logs read tracebase-api --region <REGION>` |
 | API returns 401 for every call | `AUTH_ISSUER`/`AUTH_JWKS_URL` don't match the web URL (custom domain set later? set `WEB_URL_OVERRIDE` and redeploy both) |
-| Runs stay `running` forever | The API was deployed without `--no-cpu-throttling`, or the instance was killed mid-run (Day 4 fixes durability) |
+| Runs stay `queued` | No instance is up to run the worker (scaled to zero: the next request wakes one), the API was deployed without `--no-cpu-throttling`, or `WORKER_ENABLED=false` is set. Check `SELECT status, attempts, last_error FROM jobs` |
+| A run failed with `retries_exhausted` | Its worker died mid-run on every attempt (3 by default), e.g. the instance ran out of memory. Check the API logs around the run's start time |
 | `PERMISSION_DENIED` reading a secret | The secret was added after setup: re-run `setup.sh` (it grants access) |
 | Sign-up fails in production | Resend not configured: add `RESEND_API_KEY` (setup.sh) and `EMAIL_FROM` (config.sh), redeploy |
 
@@ -173,4 +177,3 @@ CI doesn't deploy. Deploying stays a deliberate step you run (see "Next" below).
 
 - Deploy from CI on merge to `main` with Workload Identity Federation (no long-lived keys).
 - Custom domain via a Cloud Run domain mapping or a load balancer.
-- Day 4: Postgres job queue, so runs survive restarts and CPU throttling is back on.

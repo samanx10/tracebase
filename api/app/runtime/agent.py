@@ -1,27 +1,31 @@
 """The agent loop: model call, tool calls, repeat, until a valid TriageResult or a limit.
 
-STUB (Day 2): runs in-process after the HTTP response (FastAPI BackgroundTasks).
-Not durable: if the API process dies mid-run, the run stays `running`. Day 4
-moves execution onto the Postgres job queue with leases, heartbeats and
-checkpoints. The loop itself, its limits and its spans stay as they are.
+Durable. A worker runs it under a job lease (app/queue.py). The conversation is
+checkpointed after every model turn and every batch of tool calls; tool calls are
+recorded by their place in the run (app/runtime/executions.py). If the worker dies,
+the next one to claim the job resumes from the checkpoint: finished tool calls are
+replayed from the record, not run again, and spans the dead worker left open are
+closed as `worker_lost`. Run totals are summed from the spans at the end, so a model
+call that was billed before a crash still counts.
 """
 
 import logging
 from dataclasses import dataclass
-from decimal import Decimal
 from typing import Any
 
 from psycopg.types.json import Jsonb
 
 from app.db import DbPool, one
+from app.queue import Lease, LeaseLost, fenced
+from app.runtime import checkpoint, executions
 from app.runtime.approval import decide
+from app.runtime.checkpoint import Checkpoint
 from app.runtime.model import (
     ModelError,
     ModelRouter,
     ModelUnavailable,
     ToolCall,
     ToolResultMessage,
-    Usage,
     UserMessage,
 )
 from app.runtime.pricing import cost_usd
@@ -47,26 +51,12 @@ def _failed(code: str, message: str) -> Outcome:
     return Outcome("failed", error_code=code, error_message=message[:500])
 
 
-@dataclass
-class Totals:
-    input_tokens: int = 0
-    output_tokens: int = 0
-    # Stays None once any call's price is unknown: the sum of known + unknown is unknown.
-    cost: Decimal | None = Decimal(0)
-    steps: int = 0
-
-    def add(self, usage: Usage, cost: Decimal | None) -> None:
-        self.input_tokens += usage.input_tokens + usage.cached_input_tokens
-        self.output_tokens += usage.output_tokens
-        self.cost = None if cost is None or self.cost is None else self.cost + cost
-
-
-async def execute_run(pool: DbPool, models: ModelRouter, run_id: str) -> None:
-    async with pool.connection() as conn:
-        # Claim: only a queued run moves to running, so a double trigger runs it once.
+async def execute_run(pool: DbPool, models: ModelRouter, run_id: str, lease: Lease) -> None:
+    """Runs, or resumes, one run. A no-op for a run that already finished."""
+    async with fenced(pool, lease) as conn:
         cur = await conn.execute(
-            "UPDATE runs SET status = 'running', started_at = now()"
-            " WHERE id = %s AND status = 'queued' RETURNING version_id, input",
+            "UPDATE runs SET status = 'running', started_at = coalesce(started_at, now())"
+            " WHERE id = %s AND status IN ('queued', 'running') RETURNING version_id, input",
             (run_id,),
         )
         claimed = await cur.fetchone()
@@ -78,31 +68,62 @@ async def execute_run(pool: DbPool, models: ModelRouter, run_id: str) -> None:
             (claimed["version_id"],),
         )
         version = await one(cur)
+        cp = await checkpoint.load(conn, run_id)
 
-    spans = SpanWriter(pool, run_id)
-    totals = Totals()
-    root = await spans.start(kind="agent", name="agent.run", input=claimed["input"])
+    spans = await SpanWriter.resume(pool, run_id)
+    await spans.abandon_open(keep=cp.root_span_id if cp else None)
+    if cp is None:
+        root = await spans.start(kind="agent", name="agent.run", input=claimed["input"])
+        cp = Checkpoint(root, messages=[UserMessage(f"Ticket:\n{claimed['input']['ticket']}")])
+        async with fenced(pool, lease) as conn:
+            await checkpoint.save(conn, run_id, cp)
+
     try:
-        outcome = await _loop(spans, root, models, version, claimed["input"], totals)
+        outcome = await _loop(pool, lease, run_id, spans, models, version, cp)
+    except LeaseLost:
+        raise
     except Exception as exc:
         log.exception("run %s crashed", run_id)
         outcome = _failed("internal_error", f"{type(exc).__name__}: {exc}")
 
+    await _finish(pool, lease, run_id, spans, cp, version, outcome)
+
+
+async def _finish(
+    pool: DbPool,
+    lease: Lease,
+    run_id: str,
+    spans: SpanWriter,
+    cp: Checkpoint,
+    version: dict[str, Any],
+    outcome: Outcome,
+) -> None:
+    async with pool.connection() as conn:
+        # Every model call that answered, across attempts. Unknown if any was unpriced.
+        cur = await conn.execute(
+            "SELECT coalesce(sum(input_tokens), 0)::int AS input_tokens,"
+            " coalesce(sum(output_tokens), 0)::int AS output_tokens,"
+            " CASE WHEN coalesce(bool_and(cost_usd IS NOT NULL), true)"
+            "  THEN coalesce(sum(cost_usd), 0) END AS cost_usd"
+            " FROM spans WHERE run_id = %s AND kind = 'llm' AND status = 'ok'",
+            (run_id,),
+        )
+        totals = await one(cur)
+
     await spans.finish(
-        root,
+        cp.root_span_id,
         status="ok" if outcome.status == "succeeded" else "error",
         output=outcome.output,
         attrs={
             "model": version["model"],
             "version": version["number"],
-            "steps": totals.steps,
+            "steps": cp.step,
+            "attempt": lease.attempt,
             **({"error_code": outcome.error_code} if outcome.error_code else {}),
         },
-        input_tokens=totals.input_tokens,
-        output_tokens=totals.output_tokens,
-        cost_usd=totals.cost,
+        **totals,
     )
-    async with pool.connection() as conn:
+    async with fenced(pool, lease) as conn:
         await conn.execute(
             "UPDATE runs SET status = %s, output = %s, error_code = %s, error_message = %s,"
             " input_tokens = %s, output_tokens = %s, cost_usd = %s, finished_at = now()"
@@ -112,21 +133,22 @@ async def execute_run(pool: DbPool, models: ModelRouter, run_id: str) -> None:
                 Jsonb(outcome.output) if outcome.output is not None else None,
                 outcome.error_code,
                 outcome.error_message,
-                totals.input_tokens,
-                totals.output_tokens,
-                totals.cost,
+                totals["input_tokens"],
+                totals["output_tokens"],
+                totals["cost_usd"],
                 run_id,
             ),
         )
 
 
 async def _loop(
+    pool: DbPool,
+    lease: Lease,
+    run_id: str,
     spans: SpanWriter,
-    root: str,
     models: ModelRouter,
     version: dict[str, Any],
-    run_input: dict[str, Any],
-    totals: Totals,
+    cp: Checkpoint,
 ) -> Outcome:
     model = version["model"]
     try:
@@ -136,27 +158,40 @@ async def _loop(
 
     tools = {name: REGISTRY[name] for name in version["tools"] if name in REGISTRY}
     specs = [t.spec for t in tools.values()]
-    messages: list = [UserMessage(f"Ticket:\n{run_input['ticket']}")]
-    retries = 0
 
-    for step in range(1, version["max_steps"] + 1):
-        totals.steps = step
+    async def save() -> None:
+        async with fenced(pool, lease) as conn:
+            await checkpoint.save(conn, run_id, cp)
+
+    while True:
+        pending = checkpoint.pending_calls(cp.messages)
+        if pending:
+            for index, call in pending:
+                result = await _run_tool(pool, lease, run_id, spans, cp, tools, index, call)
+                cp.messages.append(result)
+            await save()
+            continue
+
+        if cp.step >= version["max_steps"]:
+            return _failed(
+                "max_steps_exceeded", f"No valid answer within {version['max_steps']} steps"
+            )
+        cp.step += 1
         llm = await spans.start(
             kind="llm",
             name="llm.generate",
-            parent_id=root,
-            input={"step": step, "messages": len(messages)},
+            parent_id=cp.root_span_id,
+            input={"step": cp.step, "messages": len(cp.messages)},
         )
         try:
             turn = await client.generate(
-                model=model, system=version["system_prompt"], messages=messages, tools=specs
+                model=model, system=version["system_prompt"], messages=cp.messages, tools=specs
             )
         except ModelError as exc:
             await spans.finish(llm, status="error", attrs={"model": model, "error": str(exc)[:300]})
             return _failed("model_error", str(exc))
 
         cost = cost_usd(turn.model, turn.usage)
-        totals.add(turn.usage, cost)
         await spans.finish(
             llm,
             output={
@@ -165,7 +200,7 @@ async def _loop(
             },
             attrs={
                 "model": turn.model,
-                "step": step,
+                "step": cp.step,
                 "cached_input_tokens": turn.usage.cached_input_tokens,
                 "price_known": cost is not None,
             },
@@ -173,35 +208,38 @@ async def _loop(
             output_tokens=turn.usage.output_tokens,
             cost_usd=cost,
         )
-        messages.append(turn.as_message())
+        cp.messages.append(turn.as_message())
 
-        if turn.tool_calls:
-            for call in turn.tool_calls:
-                messages.append(await _run_tool(spans, root, tools, call))
-            continue
-
-        try:
-            result = parse_triage(turn.text)
-        except InvalidOutput as exc:
-            if retries < MAX_OUTPUT_RETRIES:
-                retries += 1
-                messages.append(
+        if not turn.tool_calls:
+            try:
+                return Outcome("succeeded", output=parse_triage(turn.text).model_dump())
+            except InvalidOutput as exc:
+                if cp.output_retries >= MAX_OUTPUT_RETRIES:
+                    return _failed("invalid_output", str(exc))
+                cp.output_retries += 1
+                cp.messages.append(
                     UserMessage(
                         f"That answer was not a valid TriageResult ({exc}). Reply with only the"
                         f" JSON object, matching this schema: {SCHEMA_HINT}"
                     )
                 )
-                continue
-            return _failed("invalid_output", str(exc))
-        return Outcome("succeeded", output=result.model_dump())
-
-    return _failed("max_steps_exceeded", f"No valid answer within {version['max_steps']} steps")
+        # The turn is durable before any tool it asked for runs.
+        await save()
 
 
 async def _run_tool(
-    spans: SpanWriter, root: str, tools: dict[str, Tool], call: ToolCall
+    pool: DbPool,
+    lease: Lease,
+    run_id: str,
+    spans: SpanWriter,
+    cp: Checkpoint,
+    tools: dict[str, Tool],
+    index: int,
+    call: ToolCall,
 ) -> ToolResultMessage:
-    span = await spans.start(kind="tool", name=f"tool.{call.name}", parent_id=root, input=call.args)
+    span = await spans.start(
+        kind="tool", name=f"tool.{call.name}", parent_id=cp.root_span_id, input=call.args
+    )
     tool = tools.get(call.name)
     if tool is None:
         # The model asked for a tool this version doesn't have. Tell it, don't crash.
@@ -209,21 +247,53 @@ async def _run_tool(
         await spans.finish(span, status="error", output=result)
         return ToolResultMessage(call, result)
     decision = decide(tool)
-    attrs = decision.attrs(tool)
+    attrs: dict[str, Any] = dict(decision.attrs(tool))
     if not decision.allowed:
         result = {"error": "not_approved", "tool": call.name}
         await spans.finish(span, status="error", output=result, attrs=attrs)
         return ToolResultMessage(call, result)
+
+    prior = await executions.begin(pool, lease, run_id, cp.step, index, call)
+    if prior.state == "done" and prior.result is not None:
+        attrs["replayed"] = True
+        status = "ok" if prior.ok else "error"
+        await spans.finish(span, status=status, output=prior.result, attrs=attrs)
+        return ToolResultMessage(call, prior.result)
+    if prior.state == "unknown":
+        attrs["outcome_unknown"] = True
+        if tool.risk == "high":
+            result = {
+                "error": "outcome_unknown",
+                "tool": call.name,
+                "message": "The worker stopped while this call was running. It was not"
+                " retried; check its effect before calling it again.",
+            }
+            return await _record(pool, lease, run_id, spans, cp, span, index, call, result, attrs)
+
     try:
         result = tool.run(call.args)
+        ok = True
     except ToolArgsError as exc:
-        result = {"error": "invalid_args", "details": exc.errors}
-        await spans.finish(span, status="error", output=result, attrs=attrs)
-        return ToolResultMessage(call, result)
+        result, ok = {"error": "invalid_args", "details": exc.errors}, False
     except Exception as exc:
         log.exception("tool %s failed", call.name)
-        result = {"error": "tool_failed", "message": type(exc).__name__}
-        await spans.finish(span, status="error", output=result, attrs=attrs)
-        return ToolResultMessage(call, result)
-    await spans.finish(span, output=result, attrs=attrs)
+        result, ok = {"error": "tool_failed", "message": type(exc).__name__}, False
+    return await _record(pool, lease, run_id, spans, cp, span, index, call, result, attrs, ok)
+
+
+async def _record(
+    pool: DbPool,
+    lease: Lease,
+    run_id: str,
+    spans: SpanWriter,
+    cp: Checkpoint,
+    span: str,
+    index: int,
+    call: ToolCall,
+    result: dict[str, Any],
+    attrs: dict[str, Any],
+    ok: bool = False,
+) -> ToolResultMessage:
+    await executions.finish(pool, lease, run_id, cp.step, index, result, ok)
+    await spans.finish(span, status="ok" if ok else "error", output=result, attrs=attrs)
     return ToolResultMessage(call, result)

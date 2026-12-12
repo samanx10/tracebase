@@ -14,6 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 from psycopg.conninfo import make_conninfo
 
+from app import worker
 from app.auth import Principal, current_principal
 from app.config import Settings, get_settings
 from app.migrate import migrate
@@ -70,8 +71,18 @@ def caller() -> Caller:
 
 @pytest.fixture
 def client(api_db: str, caller: Caller) -> Iterator[TestClient]:
-    app = create_app(Settings(database_url=api_db))
+    # No embedded worker: tests run queued jobs explicitly with drain(), so they are
+    # deterministic and can crash a job at an exact point.
+    app = create_app(Settings(database_url=api_db, worker_enabled=False))
     app.dependency_overrides[current_principal] = lambda: caller.principal
     # Entering the context runs the lifespan: the pool opens on TestClient's event loop.
     with TestClient(app) as c:
         yield c
+    # Jobs a test left queued (e.g. the demo-cap test) must not run in the next test.
+    with psycopg.connect(api_db, autocommit=True) as conn:
+        conn.execute("DELETE FROM jobs")
+
+
+def drain(client: TestClient) -> int:
+    """Runs every due job to the end, like a worker would. Returns how many it ran."""
+    return client.portal.call(worker.drain, client.app.state.pool, client.app.state.models)

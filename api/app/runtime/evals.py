@@ -3,12 +3,15 @@
 STUB (Day 3, F8 and F9):
 - one scorer, `category_match`;
 - one trial per case, and the baseline is re-run every time (no cache by content hash);
-- the gate passes when the candidate's mean is at least the baseline's mean;
-- it runs in-process after the request, like runs do (Day 4 moves both to the queue).
+- the gate passes when the candidate's mean is at least the baseline's mean.
 
 Day 6 adds must_call / must_not_call / schema_valid, 3 trials, caching, and gate v1
 ("no case that reliably passed now reliably fails"). `score_case` and `gate` keep
 their shapes, so the API and UI don't change.
+
+Durable: an eval is one job on the queue, and its case runs execute under that job's
+lease. If the worker dies, the next one resumes: scored cases keep their results, a
+half-finished case run resumes from its checkpoint, and nothing is run twice.
 """
 
 import logging
@@ -19,6 +22,7 @@ from typing import Any
 from psycopg.types.json import Jsonb
 
 from app.db import DbPool, one
+from app.queue import Lease, LeaseLost, fenced
 from app.runtime.agent import execute_run
 from app.runtime.model import ModelRouter
 from app.runtime.spans import new_id
@@ -73,11 +77,12 @@ def gate(cases: list[dict[str, Any]]) -> Verdict:
     return Verdict("pass", cand, base, reasons)
 
 
-async def execute_eval(pool: DbPool, models: ModelRouter, eval_id: str) -> None:
-    async with pool.connection() as conn:
-        # Claim: a double trigger runs the eval once.
+async def execute_eval(pool: DbPool, models: ModelRouter, eval_id: str, lease: Lease) -> None:
+    """Runs, or resumes, one eval. A no-op for an eval that already finished."""
+    async with fenced(pool, lease) as conn:
         cur = await conn.execute(
-            "UPDATE eval_runs SET status = 'running' WHERE id = %s AND status = 'queued'"
+            "UPDATE eval_runs SET status = 'running' WHERE id = %s"
+            " AND status IN ('queued', 'running')"
             " RETURNING project_id, agent_id, candidate_version_id, baseline_version_id,"
             " created_by",
             (eval_id,),
@@ -98,15 +103,14 @@ async def execute_eval(pool: DbPool, models: ModelRouter, eval_id: str) -> None:
             row = {"name": case["name"]}
             for side in ("candidate", "baseline"):
                 version_id = ev[f"{side}_version_id"]
-                run = await _run_case(pool, models, ev, eval_id, version_id, case)
-                score = score_case(case["expected"], run)
-                await _save_result(pool, eval_id, case["id"], version_id, run["id"], score)
-                row[side] = score
+                row[side] = await _score(pool, models, lease, ev, eval_id, version_id, case)
             scored.append(row)
         verdict = gate(scored)
+    except LeaseLost:
+        raise
     except Exception as exc:
         log.exception("eval %s crashed", eval_id)
-        async with pool.connection() as conn:
+        async with fenced(pool, lease) as conn:
             await conn.execute(
                 "UPDATE eval_runs SET status = 'error', error_message = %s, finished_at = now()"
                 " WHERE id = %s",
@@ -114,7 +118,7 @@ async def execute_eval(pool: DbPool, models: ModelRouter, eval_id: str) -> None:
             )
         return
 
-    async with pool.connection() as conn:
+    async with fenced(pool, lease) as conn:
         await conn.execute(
             "UPDATE eval_runs SET status = 'done', verdict = %s, reasons = %s, case_count = %s,"
             " candidate_score = %s, baseline_score = %s, finished_at = now() WHERE id = %s",
@@ -129,46 +133,68 @@ async def execute_eval(pool: DbPool, models: ModelRouter, eval_id: str) -> None:
         )
 
 
-async def _run_case(
+async def _score(
     pool: DbPool,
     models: ModelRouter,
+    lease: Lease,
     ev: dict[str, Any],
     eval_id: str,
     version_id: str,
     case: dict[str, Any],
-) -> dict[str, Any]:
-    run_id = new_id("run")
+) -> Score:
+    """The case's score on one version: recorded if an earlier attempt got that far."""
     async with pool.connection() as conn:
+        cur = await conn.execute(
+            "SELECT score, detail FROM eval_results"
+            " WHERE eval_id = %s AND case_id = %s AND version_id = %s",
+            (eval_id, case["id"], version_id),
+        )
+        done = await cur.fetchone()
+    if done is not None:
+        return Score(done["score"], done["detail"])
+
+    run_id = await _case_run(pool, lease, ev, eval_id, version_id, case)
+    await execute_run(pool, models, run_id, lease)
+    async with pool.connection() as conn:
+        cur = await conn.execute("SELECT status, output FROM runs WHERE id = %s", (run_id,))
+        run = await one(cur)
+    score = score_case(case["expected"], run)
+    async with fenced(pool, lease) as conn:
         await conn.execute(
-            "INSERT INTO runs (id, project_id, agent_id, version_id, input, created_by, eval_id)"
-            " VALUES (%s, %s, %s, %s, %s, %s, %s)",
+            "INSERT INTO eval_results (eval_id, case_id, version_id, run_id, scorer, score,"
+            " detail) VALUES (%s, %s, %s, %s, %s, %s, %s)",
+            (eval_id, case["id"], version_id, run_id, SCORER, score.value, Jsonb(score.detail)),
+        )
+    return score
+
+
+async def _case_run(
+    pool: DbPool,
+    lease: Lease,
+    ev: dict[str, Any],
+    eval_id: str,
+    version_id: str,
+    case: dict[str, Any],
+) -> str:
+    """The run for this case on this version: the one an earlier attempt made, or a new one."""
+    async with fenced(pool, lease) as conn:
+        await conn.execute(
+            "INSERT INTO runs (id, project_id, agent_id, version_id, input, created_by,"
+            " eval_id, eval_case_id) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)"
+            " ON CONFLICT (eval_id, eval_case_id, version_id) DO NOTHING",
             (
-                run_id,
+                new_id("run"),
                 ev["project_id"],
                 ev["agent_id"],
                 version_id,
                 Jsonb(case["input"]),
                 ev["created_by"],
                 eval_id,
+                case["id"],
             ),
         )
-    await execute_run(pool, models, run_id)
-    async with pool.connection() as conn:
-        cur = await conn.execute("SELECT id, status, output FROM runs WHERE id = %s", (run_id,))
-        return await one(cur)
-
-
-async def _save_result(
-    pool: DbPool,
-    eval_id: str,
-    case_id: str,
-    version_id: str,
-    run_id: str,
-    score: Score,
-) -> None:
-    async with pool.connection() as conn:
-        await conn.execute(
-            "INSERT INTO eval_results (eval_id, case_id, version_id, run_id, scorer, score,"
-            " detail) VALUES (%s, %s, %s, %s, %s, %s, %s)",
-            (eval_id, case_id, version_id, run_id, SCORER, score.value, Jsonb(score.detail)),
+        cur = await conn.execute(
+            "SELECT id FROM runs WHERE eval_id = %s AND eval_case_id = %s AND version_id = %s",
+            (eval_id, case["id"], version_id),
         )
+        return (await one(cur))["id"]

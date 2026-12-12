@@ -6,15 +6,15 @@ and only with a compare-and-set, so two people promoting at once can't both win.
 
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Path, status
+from fastapi import APIRouter, HTTPException, Path, status
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
 from app.agents import AgentId, VersionFields, content_hash
 from app.config import get_settings
 from app.db import DbConn, one
-from app.deps import CurrentScope, Models, Pool, Scope
-from app.runtime.evals import execute_eval
+from app.deps import CurrentScope, Pool, Scope
+from app.queue import enqueue
 from app.runtime.spans import new_id
 
 router = APIRouter(tags=["release"])
@@ -183,15 +183,10 @@ JOIN agent_versions b ON b.id = e.baseline_version_id
 
 @router.post("/agents/{agent_id}/evals", status_code=status.HTTP_202_ACCEPTED)
 async def start_eval(
-    agent_id: AgentId,
-    body: EvalCreate,
-    scope: CurrentScope,
-    pool: Pool,
-    models: Models,
-    background: BackgroundTasks,
+    agent_id: AgentId, body: EvalCreate, scope: CurrentScope, pool: Pool
 ) -> dict[str, str]:
     eval_id = new_id("evr")
-    async with pool.connection() as conn:
+    async with pool.connection() as conn, conn.transaction():
         cur = await conn.execute(
             "SELECT a.live_version_id, (SELECT count(*) FROM eval_cases c"
             "  WHERE c.agent_id = a.id) AS cases,"
@@ -231,8 +226,7 @@ async def start_eval(
                 scope.user,
             ),
         )
-    # STUB (Day 3): in-process, like runs. Day 4 moves it to the job queue.
-    background.add_task(execute_eval, pool, models, eval_id)
+        await enqueue(conn, eval_id=eval_id)
     return {"id": eval_id, "status": "queued"}
 
 

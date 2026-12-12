@@ -1,4 +1,4 @@
-"""Request dependencies: the pool, the model router, and the caller's project scope."""
+"""Request dependencies: the pool and the caller's project scope."""
 
 from dataclasses import dataclass
 from typing import Annotated
@@ -7,15 +7,10 @@ from fastapi import Depends, HTTPException, Request, status
 
 from app.auth import Principal, current_principal
 from app.db import DbPool
-from app.runtime.model import ModelRouter
 
 
 def get_pool(request: Request) -> DbPool:
     return request.app.state.pool
-
-
-def get_models(request: Request) -> ModelRouter:
-    return request.app.state.models
 
 
 @dataclass(frozen=True)
@@ -39,5 +34,4 @@ def require_scope(principal: Annotated[Principal, Depends(current_principal)]) -
 
 
 Pool = Annotated[DbPool, Depends(get_pool)]
-Models = Annotated[ModelRouter, Depends(get_models)]
 CurrentScope = Annotated[Scope, Depends(require_scope)]

@@ -4,7 +4,7 @@ import hashlib
 import json
 from typing import Annotated, Any
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Path, Response, status
+from fastapi import APIRouter, HTTPException, Path, Response, status
 from psycopg import errors
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field, field_validator
@@ -12,8 +12,8 @@ from pydantic import BaseModel, Field, field_validator
 from app import sample_agent
 from app.config import get_settings
 from app.db import DbConn, one
-from app.deps import CurrentScope, Models, Pool, Scope
-from app.runtime.agent import execute_run
+from app.deps import CurrentScope, Pool, Scope
+from app.queue import enqueue
 from app.runtime.spans import new_id
 from app.tools import REGISTRY
 
@@ -188,15 +188,11 @@ async def get_agent(agent_id: AgentId, scope: CurrentScope, pool: Pool) -> dict[
 
 @router.post("/agents/{agent_id}/runs", status_code=status.HTTP_202_ACCEPTED)
 async def start_run(
-    agent_id: AgentId,
-    body: RunCreate,
-    scope: CurrentScope,
-    pool: Pool,
-    models: Models,
-    background: BackgroundTasks,
+    agent_id: AgentId, body: RunCreate, scope: CurrentScope, pool: Pool
 ) -> dict[str, str]:
     run_id = new_id("run")
-    async with pool.connection() as conn:
+    # One transaction: the run and the job that executes it exist together or not at all.
+    async with pool.connection() as conn, conn.transaction():
         agent = await _get_agent(conn, scope, agent_id)
         if agent is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Agent not found")
@@ -225,6 +221,5 @@ async def start_run(
                 scope.user,
             ),
         )
-    # STUB (Day 2): in-process, after the response. Day 4 replaces this with the job queue.
-    background.add_task(execute_run, pool, models, run_id)
+        await enqueue(conn, run_id=run_id)
     return {"id": run_id, "status": "queued"}

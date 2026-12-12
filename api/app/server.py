@@ -4,34 +4,22 @@
 
 `app.main` (kit-owned, synced from ../kit) defines /healthz and /me; this module
 builds the product app around them, so the kit file never needs product edits.
+Unless WORKER_ENABLED=false, the process also runs a queue worker (app/worker.py).
 """
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app import agents, metrics, release, runs
+from app import agents, metrics, release, runs, worker
 from app.config import Settings, get_settings
 from app.db import create_pool
 from app.main import app as kit_app
-from app.runtime.fake_model import FakeModelClient
-from app.runtime.model import ModelClient, ModelRouter
 
 KIT_ROUTES = {"/healthz", "/me"}
-
-
-def build_models(settings: Settings) -> ModelRouter:
-    clients: dict[str, ModelClient] = {"fake": FakeModelClient()}
-    if settings.google_cloud_project:
-        # Imported lazily: the SDK is only needed when Gemini is enabled.
-        from app.runtime.gemini_model import GeminiModelClient
-
-        clients["gemini"] = GeminiModelClient(
-            settings.google_cloud_project, settings.google_cloud_location
-        )
-    return ModelRouter(clients)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -39,17 +27,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        pool = create_pool(settings.database_url)
+        # Room for the worker's jobs on top of request traffic.
+        pool = create_pool(settings.database_url, max_size=10 + settings.worker_concurrency * 2)
         # Fail at startup, not on the first request, if Postgres is unreachable.
         await pool.open(wait=True, timeout=15)
         app.state.pool = pool
-        app.state.models = build_models(settings)
+        app.state.models = worker.build_models(settings)
+        stop = asyncio.Event()
+        background = None
+        if settings.worker_enabled:
+            embedded = worker.from_settings(pool, app.state.models, settings)
+            background = asyncio.create_task(embedded.run(stop))
         try:
             yield
         finally:
+            stop.set()
+            if background is not None:
+                await background
             await pool.close()
 
-    app = FastAPI(title=settings.app_title, version="0.3.0", lifespan=lifespan)
+    app = FastAPI(title=settings.app_title, version="0.4.0", lifespan=lifespan)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[o.strip() for o in settings.cors_origins.split(",") if o.strip()],

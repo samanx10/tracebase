@@ -1,12 +1,11 @@
 """End to end through HTTP and Postgres: load the sample agent, run it, read the trace.
 
-TestClient runs background tasks before returning the response, so a run started
-with POST is already finished when the test reads it.
+POST only queues a run; `drain` executes the queue the way a worker does, so a run is
+finished when the test reads it.
 """
 
 from collections.abc import Sequence
 
-from app.runtime.agent import execute_run
 from app.runtime.fake_model import FakeModelClient
 from app.runtime.model import (
     Message,
@@ -18,6 +17,7 @@ from app.runtime.model import (
     Usage,
 )
 from app.sample_agent import SAMPLE_TICKET
+from tests.conftest import drain
 
 VALID = (
     '{"category": "network", "priority": "P2", "runbook_id": "rb_vpn_auth",'
@@ -34,6 +34,8 @@ def load_sample(client) -> dict:
 def run(client, agent_id: str, ticket: str = SAMPLE_TICKET) -> dict:
     res = client.post(f"/agents/{agent_id}/runs", json={"ticket": ticket})
     assert res.status_code == 202, res.text
+    assert client.get(f"/runs/{res.json()['id']}").json()["status"] == "queued"
+    drain(client)
     detail = client.get(f"/runs/{res.json()['id']}")
     assert detail.status_code == 200, detail.text
     return detail.json()
@@ -255,12 +257,10 @@ def test_unpriced_model_reports_unknown_cost_not_zero(client):
     assert result["spans"][1]["attrs"]["price_known"] is False
 
 
-def test_a_run_is_claimed_once(client):
-    """Triggering execution again for a finished run must not run it twice."""
+def test_a_finished_run_is_not_run_again(client):
     agent = load_sample(client)
     first = run(client, agent["id"])
-    pool, models = client.app.state.pool, client.app.state.models
-    client.portal.call(execute_run, pool, models, first["id"])
+    assert drain(client) == 0
     again = client.get(f"/runs/{first['id']}").json()
     assert len(again["spans"]) == len(first["spans"])
     assert again["finished_at"] == first["finished_at"]
