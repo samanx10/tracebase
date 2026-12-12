@@ -72,7 +72,8 @@ jobs:
       - name: Lint
         run: pnpm lint
       - name: Types
-        run: pnpm exec tsc --noEmit
+        # PageProps and LayoutProps are generated into .next/; a fresh checkout has none.
+        run: pnpm next typegen && pnpm exec tsc --noEmit
       - name: Tests
         run: pnpm test
       - name: Build
