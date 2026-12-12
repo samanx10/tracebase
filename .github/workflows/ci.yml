@@ -1,0 +1,92 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A newer push to the same branch makes the older run pointless.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  api:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: api
+    services:
+      # Same image and credentials as docker-compose.yml, on the same host port, so the
+      # default DATABASE_URL in app/config.py works unchanged.
+      db:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: tracebase
+          POSTGRES_PASSWORD: tracebase
+          POSTGRES_DB: tracebase
+        ports:
+          - 15432:5432
+        options: >-
+          --health-cmd "pg_isready -U tracebase -d tracebase"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.7.18"
+          python-version: "3.13"
+          enable-cache: true
+          cache-dependency-glob: api/uv.lock
+      - run: uv sync --locked
+      - name: Lint
+        run: uv run ruff check .
+      - name: Format
+        run: uv run ruff format --check .
+      - name: Types
+        run: uv run pyright
+      - name: Tests (real Postgres)
+        run: uv run pytest -q
+
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: Lint
+        run: pnpm lint
+      - name: Types
+        run: pnpm exec tsc --noEmit
+      - name: Tests
+        run: pnpm test
+      - name: Build
+        # Server-only values read at runtime; placeholders are enough to build (see Dockerfile).
+        env:
+          BETTER_AUTH_URL: http://build.invalid
+          BETTER_AUTH_SECRET: build-only-placeholder-not-a-secret-000000
+        run: pnpm build
+
+  images:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build API image
+        run: docker build -t tracebase-api:ci api
+      - name: Build web image
+        run: docker build -t tracebase-web:ci web
