@@ -132,7 +132,7 @@ async function Agent({ params }: Pick<PageProps<"/app/agents/[id]">, "params">) 
         </Card>
       </Section>
 
-      <Section title="Evals" description="Each eval runs every case on the candidate and on the live version, then gates.">
+      <Section title="Evals" description="Each case gets three trials per version. Matching trials reuse earlier results.">
         {evals.length === 0 ? (
           <EmptyState
             icon={<FlaskConical />}

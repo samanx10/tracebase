@@ -35,9 +35,9 @@ import { site } from "@/lib/site";
 export function AppShell({ children }: { children: ReactNode }) {
   return (
     <SidebarProvider className="app">
-      <Sidebar variant="inset">
+      <Sidebar variant="inset" role="navigation" aria-label="Workspace">
         <SidebarHeader className="px-3 pt-4">
-          <Link href="/app" className="flex items-center gap-2.5 rounded-md px-1 py-1" aria-label="Tracebase home">
+          <Link href="/app" className="flex items-center gap-2.5 rounded-md px-1 py-1">
             <LogoMark className="size-7" />
             <span className="grid leading-tight">
               <span className="text-sm font-medium tracking-[-0.02em] text-fg">Tracebase</span>

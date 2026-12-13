@@ -54,6 +54,10 @@ export type EvalSummary = {
   created_at: string;
   finished_at: string | null;
   promotable: boolean;
+  candidate_is_live: boolean;
+  trials: number;
+  use_cache: boolean;
+  tolerance: number;
 };
 
 export type ScoreDetail = {
@@ -66,7 +70,17 @@ export type ScoreDetail = {
   forbidden_tools?: string[];
 };
 
+export type Trial = {
+  trial: number;
+  score: number;
+  cached: boolean;
+  run_id: string;
+  detail: ScoreDetail;
+};
+
 export type EvalCaseResult = {
+  candidate_trials: Trial[];
+  baseline_trials: Trial[];
   case_id: string;
   name: string;
   expected: Expectations;

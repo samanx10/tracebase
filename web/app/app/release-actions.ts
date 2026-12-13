@@ -78,7 +78,10 @@ export async function startEval(_prev: ActionState, form: FormData): Promise<Act
   await requireUser(`/app/agents/${agentId}`);
   if (!AGENT_ID.test(agentId) || !VERSION_ID.test(versionId)) return { error: "Unknown version." };
 
-  const result = await apiPost<{ id: string }>(`/agents/${agentId}/evals`, { candidate_version_id: versionId });
+  const result = await apiPost<{ id: string }>(`/agents/${agentId}/evals`, {
+    candidate_version_id: versionId,
+    use_cache: field(form, "fresh") !== "true",
+  });
   if (!result.ok) return { error: result.error };
   redirect(`/app/evals/${result.data.id}`);
 }

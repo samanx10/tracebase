@@ -204,6 +204,7 @@ SELECT e.id, e.agent_id, e.status, e.verdict, e.reasons, e.case_count, e.error_m
        e.baseline_version_id, b.number AS baseline_version,
        e.created_at, e.finished_at,
        e.trials, e.use_cache, e.tolerance::float8 AS tolerance,
+       a.live_version_id = e.candidate_version_id AS candidate_is_live,
        (e.verdict = 'pass' AND a.live_version_id = e.baseline_version_id
         AND e.trials = 3 AND suite_matches(e.id, a.id)) AS promotable
 FROM eval_runs e

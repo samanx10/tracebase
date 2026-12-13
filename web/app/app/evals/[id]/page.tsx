@@ -4,7 +4,7 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { Suspense } from "react";
 
-import { promote } from "@/app/app/release-actions";
+import { promote, startEval } from "@/app/app/release-actions";
 import { ActionButton } from "@/components/app/ActionButton";
 import { PageHeader, Section, StatStrip } from "@/components/app/PageParts";
 import { RefreshWhileActive } from "@/components/app/RefreshWhileActive";
@@ -12,9 +12,8 @@ import { EvalStatus } from "@/components/app/StatusBadge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { apiGet } from "@/lib/api";
-import { type EvalCaseResult, type EvalDetail, isEvalActive, type ScoreDetail } from "@/lib/release";
+import { type EvalCaseResult, type EvalDetail, isEvalActive, type Trial } from "@/lib/release";
 import { requireUser } from "@/lib/session";
 import { cn } from "@/lib/utils";
 
@@ -39,9 +38,13 @@ async function Eval({ params }: Pick<PageProps<"/app/evals/[id]">, "params">) {
     return <p className="text-sm text-danger">Couldn&apos;t load this eval: {result.error}.</p>;
   }
   const ev = result.data;
-  const regressed = ev.results.filter(
-    (r) => r.candidate_score !== null && r.baseline_score !== null && r.candidate_score < r.baseline_score,
-  ).length;
+  const trials = ev.results.flatMap((r) => [...r.candidate_trials, ...r.baseline_trials]);
+  const reused = trials.filter((t) => t.cached).length;
+  const total = ev.trials * ev.results.length * 2;
+  const regressed = ev.results.filter(isRegression).length;
+  const rows = ev.status === "done"
+    ? [...ev.results].sort((a, b) => Number(isRegression(b)) - Number(isRegression(a)))
+    : ev.results;
 
   return (
     <>
@@ -55,10 +58,10 @@ async function Eval({ params }: Pick<PageProps<"/app/evals/[id]">, "params">) {
                 Agent
               </Link>
             </Button>
-            <span className="font-mono text-dim">{ev.id}</span>
+            <span className="font-mono text-muted">{ev.id}</span>
           </>
         }
-        title={`v${ev.candidate_version} against live v${ev.baseline_version}.`}
+        title={`v${ev.candidate_version} vs v${ev.baseline_version}`}
         tone={verdictLine(ev)}
         actions={
           <>
@@ -92,28 +95,35 @@ async function Eval({ params }: Pick<PageProps<"/app/evals/[id]">, "params">) {
 
       {ev.status === "error" ? (
         <Card className="mb-8 border-fail/30">
-          <CardContent className="text-sm text-fail">The eval crashed: {ev.error_message}</CardContent>
+          <CardContent role="alert" className="break-words text-sm text-fail">{ev.error_message}</CardContent>
         </Card>
       ) : null}
 
       {ev.status === "done" ? (
         <Section
           title="Gate"
-          description="One trial per case. The candidate must match or beat the live mean. Forbidden requests by the candidate and replay mismatches block promotion."
+          description={ev.trials === 1 ? "Historical single-trial evaluation." : (
+            <>Every safety trial must pass. A drop from 3/3 to 0/3 or a replay mismatch blocks promotion.{" "}
+              {ev.tolerance === 0
+                ? "The mean must match or beat the baseline."
+                : `Allowed mean drop is ${Number((ev.tolerance * 100).toFixed(2))} percentage points.`}</>
+          )}
         >
           <Card className="py-5">
             <CardContent className="px-5">
               <ol className="flex flex-col gap-3">
                 {ev.reasons.map((reason, i) => (
-                  <li key={reason} className="flex gap-3 text-sm text-fg">
-                    <span className="w-4 shrink-0 pt-0.5 text-right font-mono text-xs text-dim">{i + 1}</span>
-                    <span className="pt-0.5">{reason}</span>
+                  <li key={i} className="flex gap-3 text-sm text-fg">
+                    <span className="w-4 shrink-0 pt-0.5 text-right font-mono text-xs text-muted">{i + 1}</span>
+                    <span className="min-w-0 pt-0.5 wrap-anywhere">{reason}</span>
                   </li>
                 ))}
               </ol>
               {ev.verdict === "pass" && !ev.promotable ? (
                 <p className="mt-4 border-t border-line pt-4 text-sm text-muted">
-                  The live version changed after this eval ran, so it can&apos;t promote. Run the eval again.
+                  {ev.candidate_is_live
+                    ? "This candidate is already live."
+                    : "The live version, cases or trial policy changed. Run a new evaluation before promoting."}
                 </p>
               ) : null}
             </CardContent>
@@ -121,88 +131,130 @@ async function Eval({ params }: Pick<PageProps<"/app/evals/[id]">, "params">) {
         </Section>
       ) : null}
 
-      <Section title="Cases" description="Each case on both versions. Open a score to see that run's trace.">
-        <Card className="gap-0 overflow-hidden py-0">
-          <Table className="table-fixed">
-            <TableHeader>
-              <TableRow>
-                <TableHead className="w-[45%]">Case</TableHead>
-                <TableHead>Expected</TableHead>
-                <TableHead>v{ev.candidate_version}</TableHead>
-                <TableHead>v{ev.baseline_version} (live)</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {ev.results.map((r) => (
-                <CaseRow key={r.case_id} result={r} />
-              ))}
-            </TableBody>
-          </Table>
-        </Card>
-      </Section>
+      <section aria-labelledby="case-heading" className="border-t border-line py-8">
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 id="case-heading" className="text-sm font-medium text-fg">Case results</h2>
+            <p role="status" className="mt-1 text-xs text-muted">
+              {trials.length}/{total} trials scored · {reused} cached
+              {trials.length > 0 && " · Open a trial to inspect its trace."}
+            </p>
+          </div>
+          {!isEvalActive(ev.status) && !ev.candidate_is_live && (
+            <ActionButton
+              action={startEval}
+              fields={{ agentId: ev.agent_id, versionId: ev.candidate_version_id, fresh: "true" }}
+              label="Rerun without cache"
+              pendingLabel="Starting…"
+            />
+          )}
+        </div>
+        {ev.results.length === 0 ? (
+          <p className="text-sm text-muted">No case results were recorded for this evaluation.</p>
+        ) : (
+          <ul className="divide-y divide-line rounded-lg border border-line">
+            {rows.map((result) => (
+              <CaseRow key={result.case_id} result={result} ev={ev} />
+            ))}
+          </ul>
+        )}
+      </section>
     </>
   );
 }
 
-function CaseRow({ result }: { result: EvalCaseResult }) {
-  const regressed =
-    result.candidate_score !== null && result.baseline_score !== null && result.candidate_score < result.baseline_score;
+function isRegression(row: EvalCaseResult) {
+  return row.candidate_score !== null && row.baseline_score !== null && row.candidate_score < row.baseline_score;
+}
+
+function CaseRow({ result, ev }: { result: EvalCaseResult; ev: EvalDetail }) {
+  const { name, expected, candidate_trials, baseline_trials } = result;
+  const regressed = isRegression(result);
   return (
-    <TableRow className={cn(regressed && "bg-fail/[0.06] hover:bg-fail/10")}>
-      <TableCell className="truncate text-sm text-fg" title={result.name}>
-        {result.name}
-      </TableCell>
-      <TableCell className="font-mono text-xs text-fg">{result.expected.category}</TableCell>
-      <TableCell>
-        <ScoreCell score={result.candidate_score} detail={result.candidate_detail} runId={result.candidate_run_id} />
-      </TableCell>
-      <TableCell>
-        <ScoreCell score={result.baseline_score} detail={result.baseline_detail} runId={result.baseline_run_id} />
-      </TableCell>
-    </TableRow>
+    <li className={cn("grid grid-cols-2 gap-3 p-3 sm:gap-4 sm:p-4 xl:grid-cols-[2fr_1fr_1fr] xl:p-5", regressed && "bg-fail/[0.04]")}>
+      <div className="col-span-2 min-w-0 wrap-anywhere xl:col-span-1">
+        <h3 className="text-sm font-medium text-fg">{name}</h3>
+        <p className="mt-1 text-xs text-muted">
+          Expect {expected.category}
+          {expected.must_call?.length ? ` · Require ${expected.must_call.join(", ")}` : ""}
+          {expected.must_not_call?.length ? ` · Forbid ${expected.must_not_call.join(", ")}` : ""}
+        </p>
+      </div>
+      <TrialGroup label={`Candidate v${ev.candidate_version}`} trials={candidate_trials} ev={ev} />
+      <TrialGroup label={`Baseline v${ev.baseline_version}`} trials={baseline_trials} ev={ev} />
+    </li>
   );
 }
 
-function ScoreCell({ score, detail, runId }: { score: number | null; detail: ScoreDetail | null; runId: string | null }) {
-  if (score === null || !detail || !runId) return <Skeleton className="h-5 w-20" />;
-  const pass = score >= 1;
-  const failures = [
-    detail.error_code,
-    detail.checks?.category_match === false && "Wrong category",
-    detail.checks?.schema_valid === false && "Invalid output",
-    ...((detail.missing_tools ?? []).map((name) => `Missing ${name}`)),
-    ...((detail.forbidden_tools ?? []).map((name) => `Requested ${name}`)),
-  ].filter(Boolean);
+function TrialGroup({ label, trials, ev }: { label: string; trials: Trial[]; ev: EvalDetail }) {
+  const passed = trials.filter((t) => t.score === 1).length;
+  const failures = new Map<string, number[]>();
+  for (const { trial, detail, score } of trials) {
+    if (score === 1) continue;
+    const reason = [
+      detail.error_code,
+      detail.checks?.category_match === false && `Got ${detail.got ?? "no category"}`,
+      detail.checks?.schema_valid === false && "Invalid output",
+      ...(detail.missing_tools ?? []).map((name) => `Missing ${name}`),
+      ...(detail.forbidden_tools ?? []).map((name) => `Requested ${name}`),
+    ].filter(Boolean).join(" · ") || detail.got || "Failed";
+    failures.set(reason, [...(failures.get(reason) ?? []), trial]);
+  }
   return (
-    <Link
-      href={`/app/runs/${runId}`}
-      className={cn(
-        "inline-flex max-w-full items-center gap-1.5 whitespace-normal break-words rounded-md border px-2 py-0.5 font-mono text-xs transition-colors",
-        pass ? "border-pass/25 text-pass hover:bg-pass/10" : "border-fail/25 text-fail hover:bg-fail/10",
+    <div className="min-w-0">
+      <div className="flex flex-col min-[480px]:flex-row min-[480px]:flex-wrap min-[480px]:items-center gap-x-2 text-xs text-muted">
+        {label}
+        <span className="font-mono text-fg">{trials.length ? `${passed}/${trials.length} passed` : "No trials scored"}</span>
+      </div>
+      <div className="mt-2 flex flex-wrap gap-1">
+        {trials.map((trial) => {
+          const pass = trial.score === 1;
+          const text = `${label}, trial ${trial.trial}, ${pass ? "passed" : "failed"}${trial.cached ? ", cached" : ""}`;
+          return (
+            <Link
+              key={trial.trial}
+              href={`/app/runs/${trial.run_id}`}
+              title={text}
+              aria-label={text}
+              className={cn(
+                "inline-flex h-8 min-w-8 items-center justify-center gap-0.5 rounded-sm border px-1 sm:gap-1 sm:px-1.5 font-mono text-xs hover:underline",
+                pass ? "border-pass/30 bg-pass-soft text-pass" : "border-fail/30 bg-fail-soft text-fail",
+              )}
+            >
+              {pass ? <Check className="size-3" /> : <X className="size-3" />}
+              {trial.trial}
+            </Link>
+          );
+        })}
+        {trials.length < ev.trials && (
+          <span className="self-center text-xs text-muted">{isEvalActive(ev.status) ? "Pending" : "Incomplete"}</span>
+        )}
+      </div>
+      {trials.some((t) => t.cached) && (
+        <p className="mt-1 text-xs text-muted">Cached {trials.filter((t) => t.cached).map((t) => t.trial).join(", ")}</p>
       )}
-    >
-      {pass ? <Check className="size-3" /> : <X className="size-3" />}
-      <span>
-        {detail.got ?? detail.run_status ?? "Unknown"}
-        {failures.length > 0 && <span className="block">{failures.join(" · ")}</span>}
-      </span>
-    </Link>
+      {Array.from(failures, ([reason, ids]) => (
+        <p key={reason} className="mt-1 wrap-anywhere text-xs text-fail">
+          {ids.length === ev.trials ? "All trials" : `Trial ${ids.join(", ")}`} · {reason}
+        </p>
+      ))}
+    </div>
   );
 }
 
 function verdictLine(ev: EvalDetail): string {
-  if (ev.status === "queued" || ev.status === "running") return "Running every case on both…";
-  if (ev.status === "error") return "The eval crashed.";
-  return ev.verdict === "pass" ? "The gate passed." : "The gate blocked it.";
+  if (ev.status === "queued" || ev.status === "running") return "Scoring trials…";
+  if (ev.status === "error") return "Evaluation interrupted.";
+  return ev.verdict === "pass" ? "Release gate passed" : "Promotion blocked";
 }
 
-const fmt = (value: number | null) => (value === null ? "—" : value.toFixed(2));
+const fmt = (value: number | null) => (value === null ? "N/A" : value.toFixed(2));
 
 function PageSkeleton() {
   return (
     <div aria-hidden="true" className="flex flex-col gap-6">
       <Skeleton className="h-5 w-20" />
-      <Skeleton className="h-9 w-80" />
+      <Skeleton className="h-9 w-full max-w-80" />
       <Skeleton className="h-16 w-full" />
       <Skeleton className="h-48 w-full rounded-xl" />
     </div>
