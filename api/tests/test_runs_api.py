@@ -270,3 +270,11 @@ def test_a_finished_run_is_not_run_again(client):
     again = client.get(f"/runs/{first['id']}").json()
     assert len(again["spans"]) == len(first["spans"])
     assert again["finished_at"] == first["finished_at"]
+
+
+def test_ttft_persisted_on_measured_turns(client):
+    from dataclasses import replace
+
+    use_model(client, Scripted(replace(text_turn(VALID), ttft_ms=123)))
+    detail = run(client, load_sample(client)["id"])
+    assert detail["spans"][1]["attrs"]["ttft_ms"] == 123

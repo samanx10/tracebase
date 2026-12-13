@@ -110,7 +110,7 @@ async function Run({ params }: Pick<PageProps<"/app/runs/[id]">, "params">) {
       {!run.eval_id && !isActive(run.status) ? (
         <Section
           title="Keep as a test"
-          description={`Save this ticket as a regression case. Every eval of ${run.agent_name} will check it.`}
+          description={`Save this ticket and its recorded tool results for future evaluations of ${run.agent_name}.`}
         >
           <SaveCaseForm agentId={run.agent_id} runId={run.id} suggested={suggested} />
         </Section>
@@ -171,6 +171,11 @@ function SpanRow({ span, total }: { span: Span; total: number }) {
           </span>
         </summary>
         <div className="grid gap-4 border-t border-line bg-bg/40 px-4 py-4 md:grid-cols-2">
+          {typeof span.attrs.ttft_ms === "number" ? (
+            <p className="text-xs text-muted md:col-span-2">
+              Time to first token <span className="font-mono text-fg">{formatDuration(span.attrs.ttft_ms)}</span>
+            </p>
+          ) : null}
           <Payload label="Input" value={span.input} />
           <Payload label="Output" value={span.output} />
           {Object.keys(span.attrs).length > 0 ? <Payload label="Attributes" value={span.attrs} /> : null}

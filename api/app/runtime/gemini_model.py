@@ -6,7 +6,9 @@ Conversion to and from SDK types is pure and unit-tested; the network call is no
 exercised in CI.
 """
 
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
+from dataclasses import replace
+from time import perf_counter
 from typing import Any
 
 from google import genai
@@ -104,6 +106,33 @@ def _usage(meta: types.GenerateContentResponseUsageMetadata | None) -> Usage:
     )
 
 
+async def collect_stream(
+    chunks: AsyncIterator[types.GenerateContentResponse], model: str, started: float
+) -> ModelTurn:
+    parts: list[types.Part] = []
+    usage = None
+    ttft_ms = None
+    async for chunk in chunks:
+        # Usage is cumulative and can arrive separately from the final answer.
+        if chunk.usage_metadata is not None:
+            usage = chunk.usage_metadata
+        if not chunk.candidates or not (content := chunk.candidates[0].content):
+            continue
+        for part in content.parts or []:
+            if ttft_ms is None and not part.thought and (part.text or part.function_call):
+                ttft_ms = round((perf_counter() - started) * 1000)
+            parts.append(part)
+    if not usage or not usage.prompt_token_count:
+        raise ModelError("Gemini returned no token accounting")
+    if not parts:
+        raise ModelError("Gemini returned no content")
+    response = types.GenerateContentResponse(
+        candidates=[types.Candidate(content=types.Content(role="model", parts=parts))],
+        usage_metadata=usage,
+    )
+    return replace(from_response(response, model), ttft_ms=ttft_ms)
+
+
 class GeminiModelClient:
     def __init__(self, project: str, location: str):
         self._client: Any = genai.Client(vertexai=True, project=project, location=location)
@@ -131,13 +160,12 @@ class GeminiModelClient:
             if count.total_tokens is None or count.total_tokens >= remaining_tokens:
                 raise BudgetExceeded("Prompt leaves no room for a response within the token budget")
             config.max_output_tokens = remaining_tokens - count.total_tokens
-            response = await self._client.aio.models.generate_content(
+            started = perf_counter()
+            chunks = await self._client.aio.models.generate_content_stream(
                 model=model, contents=contents, config=config
             )
-            if response.usage_metadata is None or not response.usage_metadata.prompt_token_count:
-                raise ModelError("Gemini returned no token accounting")
+            return await collect_stream(chunks, model, started)
         except ModelError:
             raise
         except Exception as exc:  # SDK raises several error types; all mean the same here.
             raise ModelError(f"Gemini call failed: {type(exc).__name__}: {exc}") from exc
-        return from_response(response, model)

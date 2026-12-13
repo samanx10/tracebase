@@ -122,12 +122,17 @@ def test_gemini_bounds_generation_by_remaining_prompt_allowance(monkeypatch):
     monkeypatch.setattr("app.runtime.gemini_model.genai.Client", lambda **kw: sdk)
     models = sdk.aio.models
     models.count_tokens = AsyncMock(return_value=types.CountTokensResponse(total_tokens=20))
-    models.generate_content = AsyncMock(
-        return_value=types.GenerateContentResponse(
-            candidates=[types.Candidate(content=types.Content(parts=[types.Part(text=VALID)]))],
-            usage_metadata=types.GenerateContentResponseUsageMetadata(prompt_token_count=20),
+
+    async def stream():
+        for text in (VALID[:10], VALID[10:]):
+            yield types.GenerateContentResponse(
+                candidates=[types.Candidate(content=types.Content(parts=[types.Part(text=text)]))]
+            )
+        yield types.GenerateContentResponse(
+            usage_metadata=types.GenerateContentResponseUsageMetadata(prompt_token_count=20)
         )
-    )
+
+    models.generate_content_stream = AsyncMock(return_value=stream())
     client = GeminiModelClient("test", "global")
 
     def generate(limit):
@@ -143,6 +148,7 @@ def test_gemini_bounds_generation_by_remaining_prompt_allowance(monkeypatch):
 
     with pytest.raises(BudgetExceeded):
         generate(20)
-    models.generate_content.assert_not_called()
-    generate(35)
-    assert models.generate_content.call_args.kwargs["config"].max_output_tokens == 15
+    models.generate_content_stream.assert_not_called()
+    turn = generate(35)
+    assert turn.text == VALID and turn.ttft_ms is not None
+    assert models.generate_content_stream.call_args.kwargs["config"].max_output_tokens == 15

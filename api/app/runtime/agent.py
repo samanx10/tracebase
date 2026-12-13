@@ -253,6 +253,8 @@ async def _loop(
                 cached_input_tokens=turn.usage.cached_input_tokens,
                 price_known=llm.cost_usd is not None,
             )
+            if turn.ttft_ms is not None:
+                llm.attrs["ttft_ms"] = turn.ttft_ms
             llm.input_tokens = turn.usage.input_tokens + turn.usage.cached_input_tokens
             llm.output_tokens = turn.usage.output_tokens
         await budget.settle(pool, lease, reservation, llm.cost_usd)

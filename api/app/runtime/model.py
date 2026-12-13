@@ -63,6 +63,7 @@ class ModelTurn:
     usage: Usage
     model: str
     provider_content: Any = field(default=None, compare=False, repr=False)
+    ttft_ms: int | None = None
 
     def as_message(self) -> AssistantMessage:
         return AssistantMessage(self.text, self.tool_calls, self.provider_content)

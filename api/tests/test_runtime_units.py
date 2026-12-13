@@ -193,3 +193,34 @@ def test_response_text_skips_thought_parts():
 def test_empty_response_is_a_model_error():
     with pytest.raises(ModelError):
         from_response(types.GenerateContentResponse(candidates=[]), "gemini-x")
+
+
+def test_stream_ignores_thoughts_for_ttft_and_preserves_signed_tool_calls(monkeypatch):
+    import asyncio
+
+    from app.runtime import gemini_model
+
+    async def chunks():
+        for part in (
+            types.Part(text="thinking", thought=True),
+            types.Part(
+                function_call=types.FunctionCall(name="x", args={"q": "test"}),
+                thought_signature=b"sig",
+            ),
+        ):
+            yield types.GenerateContentResponse(
+                candidates=[types.Candidate(content=types.Content(parts=[part]))]
+            )
+        yield types.GenerateContentResponse(
+            usage_metadata=types.GenerateContentResponseUsageMetadata(
+                prompt_token_count=10, candidates_token_count=2
+            )
+        )
+
+    clock = iter([1.25])
+    monkeypatch.setattr(gemini_model, "perf_counter", lambda: next(clock))
+    turn = asyncio.run(gemini_model.collect_stream(chunks(), "gemini-test", 1.0))
+    assert turn.ttft_ms == 250
+    assert turn.tool_calls[0].args == {"q": "test"}
+    assert turn.usage == Usage(10, 2)
+    assert turn.provider_content.parts[1].thought_signature == b"sig"
