@@ -18,6 +18,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import timedelta
 
+from app.config import get_settings
 from app.db import DbConn, DbPool
 from app.runtime.spans import new_id
 
@@ -35,17 +36,22 @@ class Lease:
     attempt: int
     max_attempts: int
     seconds: int
+    is_demo: bool
+    token_budget: int
 
     @property
     def exhausted(self) -> bool:
         return self.attempt > self.max_attempts
 
 
-async def enqueue(conn: DbConn, *, run_id: str | None = None, eval_id: str | None = None) -> str:
+async def enqueue(
+    conn: DbConn, *, is_demo: bool, run_id: str | None = None, eval_id: str | None = None
+) -> str:
     """Call inside the transaction that inserts the run or eval."""
     job_id = new_id("job")
     await conn.execute(
-        "INSERT INTO jobs (id, run_id, eval_id) VALUES (%s, %s, %s)", (job_id, run_id, eval_id)
+        "INSERT INTO jobs (id, run_id, eval_id, is_demo, token_budget) VALUES (%s, %s, %s, %s, %s)",
+        (job_id, run_id, eval_id, is_demo, get_settings().run_token_budget),
     )
     return job_id
 
@@ -66,7 +72,8 @@ async def claim(pool: DbPool, *, owner: str, lease_seconds: int) -> Lease | None
                 LIMIT 1
                 FOR UPDATE SKIP LOCKED
             )
-            RETURNING id, run_id, eval_id, attempts, max_attempts, lease_token
+            RETURNING id, run_id, eval_id, attempts, max_attempts, lease_token,
+                      is_demo, token_budget
             """,
             {
                 "token": secrets.token_hex(8),
@@ -85,6 +92,8 @@ async def claim(pool: DbPool, *, owner: str, lease_seconds: int) -> Lease | None
         attempt=row["attempts"],
         max_attempts=row["max_attempts"],
         seconds=lease_seconds,
+        is_demo=row["is_demo"],
+        token_budget=row["token_budget"],
     )
 
 

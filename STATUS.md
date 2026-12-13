@@ -8,7 +8,7 @@ landing-page claims only use steps at **R** or above.
 **N** naive: a real implementation with known gaps. **R** real: production-shaped, tested on its
 failure paths. **H** hardened: measured, load- and failure-tested.
 
-_Updated 2026-12-12 (Day 4: durable runs)._
+_Updated 2026-12-13 (Phase A runtime limits)._
 
 ## Release loop (F1–F11)
 
@@ -16,7 +16,7 @@ _Updated 2026-12-12 (Day 4: durable runs)._
 | --- | --- | --- | --- |
 | F1 | Create agent and immutable versions | N | Agents, versions with content hashes, live pointer (deferred FK). Sample agent loads idempotently with 3 seeded cases |
 | F2 | Durable run | R | Postgres job queue (ADR-002): enqueued with the run in one transaction, `SKIP LOCKED` claims, leases with heartbeat, fencing tokens, retries with backoff, give-up after 3 attempts, graceful shutdown hands jobs back. Checkpoint per model turn; tool calls recorded by `(run, step, call)` so finished ones replay instead of re-running; high-risk tools with an unknown outcome are not retried. Status machines enforced by a trigger. Evals resume without re-running scored cases. Tested by crashing at exact points (10 tests) and by `kill -9` on a real worker process: killed after the tool finished, a second worker resumed and the tool ran once. Not yet run against the deployed service |
-| F3 | Model and tool calls | N | Provider-neutral `ModelClient`; offline `fake-triage` and Gemini on Vertex. Structured `TriageResult`, one output retry, `max_steps`, bad tool args sent back to the model, ungranted tools refused |
+| F3 | Model and tool calls | N | Provider-neutral `ModelClient`; offline `fake-triage` and Gemini on Vertex. Structured `TriageResult`, one output retry, per-run token budget across attempts, `max_steps`, bad tool args sent back to the model, ungranted tools refused |
 | F4 | Trace view | N | Every model and tool call is a span with tokens and cost; waterfall UI, 1 s polling while running. Day 5: contextvar spans, SSE |
 | F5 | Approval pause | S | `risk` on every tool; policy auto-approves and records `approval: auto` on the span. Day 6: high-risk calls pause the run |
 | F6 | Save as case | N | Any run becomes a case with a human-set expected category; once per run |
@@ -31,10 +31,10 @@ _Updated 2026-12-12 (Day 4: durable runs)._
 | Area | Level | Where it stands |
 | --- | --- | --- |
 | Auth (Google, GitHub, email + password, demo) | R | Better Auth, enumeration-safe, rate-limited, verified-email linking. Tested in the browser locally |
-| API tests | N | 100 pytest tests against real Postgres (schema constraints and status transitions, every failure path above, crash and resume, project isolation, demo caps) |
-| Types and lint | N | ruff + pyright (`app/`, 0 errors). Test files aren't type-checked yet |
+| API tests | N | 109 pytest tests against real Postgres (schema constraints and status transitions, every failure path above, crash and resume, project isolation, demo caps) |
+| Types and lint | N | ruff + pyright (app, tests and benchmarks, 0 errors) |
 | App UI | N | shadcn/ui shell and pages (see `../APP-UI-GUIDE.md` in the workspace) |
-| CI | N | `.github/workflows/ci.yml`: API lint, format, types, tests on Postgres 17; web lint, types, tests, build; both images build. Added 2026-12-12; not yet observed green on GitHub |
+| CI | N | `.github/workflows/ci.yml`: API lint, format, types, tests on Postgres 17; web lint, types, tests, build; both images build. Passed at b15d576, before the Phase A closeout |
 | Deploy | N | Live on Cloud Run (web at tracebase.samanp.xyz) via `deploy/gcp/*.sh`. The queue worker runs inside the API process, so the API keeps `--no-cpu-throttling` |
 | Budget alert | S | Created by `setup.sh`; not re-checked since deploy |
 
@@ -47,4 +47,6 @@ _Updated 2026-12-12 (Day 4: durable runs)._
    A run queued while every Cloud Run instance is scaled to zero waits for the next request.
 4. A low-risk tool interrupted mid-call runs again on resume (at-least-once). Only high-risk tools
    are at-most-once, and none exists yet (Day 6 adds `reset_password`).
-5. Test files aren't covered by pyright.
+5. Real Vertex first-answer validity and pricing checks pending. The offline benchmark
+   exercises the parser only. Daily anonymous spend reservations use local model prices,
+   keep uncertain charges until UTC midnight and require migration 004.

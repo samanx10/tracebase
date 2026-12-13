@@ -11,7 +11,9 @@ from collections.abc import Iterator
 
 import psycopg
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
 from app import worker
@@ -38,14 +40,16 @@ def api_db() -> Iterator[str]:
     except psycopg.OperationalError as exc:
         pytest.skip(f"Postgres unreachable ({exc}). Run: docker compose up -d --wait")
     with admin:
-        admin.execute(f'CREATE DATABASE "{name}"')
+        admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
     url = make_conninfo(get_settings().database_url, dbname=name)
     migrate(url)
     try:
         yield url
     finally:
         with psycopg.connect(_admin_url(), autocommit=True) as admin:
-            admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+            admin.execute(
+                sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(name))
+            )
 
 
 class Caller:
@@ -85,4 +89,5 @@ def client(api_db: str, caller: Caller) -> Iterator[TestClient]:
 
 def drain(client: TestClient) -> int:
     """Runs every due job to the end, like a worker would. Returns how many it ran."""
+    assert client.portal is not None and isinstance(client.app, FastAPI)
     return client.portal.call(worker.drain, client.app.state.pool, client.app.state.models)

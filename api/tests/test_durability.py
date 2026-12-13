@@ -36,7 +36,13 @@ class Model:
         self.calls = 0
 
     async def generate(
-        self, *, model: str, system: str, messages: Sequence[Message], tools: Sequence[ToolSpec]
+        self,
+        *,
+        model: str,
+        system: str,
+        messages: Sequence[Message],
+        tools: Sequence[ToolSpec],
+        remaining_tokens: int,
     ) -> ModelTurn:
         turn = self.turns[min(self.calls, len(self.turns) - 1)]
         self.calls += 1

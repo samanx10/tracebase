@@ -199,6 +199,10 @@ async def start_run(
         if agent["live_version_id"] is None:
             raise HTTPException(status.HTTP_409_CONFLICT, "Agent has no live version")
         if scope.is_demo:
+            # Serialize the count and insert even across different agents.
+            await conn.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (scope.user,)
+            )
             limit = get_settings().demo_run_limit
             cur = await conn.execute(
                 "SELECT count(*) AS n FROM runs WHERE created_by = %s AND eval_id IS NULL",
@@ -221,5 +225,5 @@ async def start_run(
                 scope.user,
             ),
         )
-        await enqueue(conn, run_id=run_id)
+        await enqueue(conn, is_demo=scope.is_demo, run_id=run_id)
     return {"id": run_id, "status": "queued"}

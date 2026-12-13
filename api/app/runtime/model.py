@@ -72,6 +72,10 @@ class ModelError(Exception):
     """The provider failed or returned something unusable. The run fails with `model_error`."""
 
 
+class BudgetExceeded(ModelError):
+    """A model call would exceed the run or demo allowance."""
+
+
 class ModelUnavailable(ModelError):
     """No client is configured for this model (e.g. Gemini without a GCP project)."""
 
@@ -84,6 +88,7 @@ class ModelClient(Protocol):
         system: str,
         messages: Sequence[Message],
         tools: Sequence[ToolSpec],
+        remaining_tokens: int,
     ) -> ModelTurn: ...
 
 

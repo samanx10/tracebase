@@ -25,6 +25,7 @@ from app.tools.runbooks import SearchRunbooksArgs, search_runbooks
 
 def test_search_ranks_the_matching_runbook_first():
     hits = search_runbooks(SearchRunbooksArgs(query="VPN says authentication failed"))["results"]
+    assert isinstance(hits, list)
     assert hits[0]["id"] == "rb_vpn_auth"
     assert len(hits) <= 3 and all(h["score"] > 0 for h in hits)
 
@@ -36,6 +37,7 @@ def test_search_with_no_overlap_returns_nothing():
 def test_search_respects_limit_and_is_stable():
     a = search_runbooks(SearchRunbooksArgs(query="password account login reset", limit=2))
     b = search_runbooks(SearchRunbooksArgs(query="password account login reset", limit=2))
+    assert isinstance(a["results"], list)
     assert a == b and len(a["results"]) == 2
 
 
@@ -123,7 +125,10 @@ def test_messages_convert_and_parallel_tool_results_share_one_content():
         ]
     )
     assert [c.role for c in contents] == ["user", "model", "user"]
-    assert [p.function_call.name for p in contents[1].parts] == ["search_runbooks"] * 2
+    assert contents[1].parts and contents[2].parts
+    assert [p.function_call.name if p.function_call else None for p in contents[1].parts] == [
+        "search_runbooks"
+    ] * 2
     assert len(contents[2].parts) == 2 and contents[2].parts[0].function_response is not None
 
 
@@ -143,6 +148,8 @@ def test_provider_content_is_sent_back_verbatim():
 def test_config_declares_tools_and_disables_automatic_calls():
     spec = REGISTRY["search_runbooks"].spec
     config = to_config("system", [spec])
+    assert config.tools and isinstance(config.tools[0], types.Tool)
+    assert config.tools[0].function_declarations and config.automatic_function_calling
     assert config.tools[0].function_declarations[0].name == "search_runbooks"
     assert config.automatic_function_calling.disable is True
     assert to_config("system", []).tools is None
@@ -174,6 +181,7 @@ def test_response_with_function_calls_and_usage_split():
     }
     assert turn.text is None
     assert turn.usage == Usage(input_tokens=65, output_tokens=30, cached_input_tokens=40)
+    assert resp.candidates
     assert turn.provider_content is resp.candidates[0].content
 
 

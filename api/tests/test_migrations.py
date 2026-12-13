@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 
 import psycopg
 import pytest
-from psycopg import errors
+from psycopg import errors, sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 from app.config import get_settings
@@ -29,13 +29,15 @@ def db_url() -> Iterator[str]:
     except psycopg.OperationalError as exc:
         pytest.skip(f"Postgres unreachable ({exc}). Run: docker compose up -d --wait")
     with admin:
-        admin.execute(f'CREATE DATABASE "{name}"')
+        admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
     url = make_conninfo(get_settings().database_url, dbname=name)
     try:
         yield url
     finally:
         with psycopg.connect(_admin_url(), autocommit=True) as admin:
-            admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+            admin.execute(
+                sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(name))
+            )
 
 
 @pytest.fixture(scope="module")

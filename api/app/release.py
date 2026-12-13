@@ -205,6 +205,10 @@ async def start_eval(
         if agent["cases"] == 0:
             raise _conflict("No cases yet. Save a run as a case first.")
         if scope.is_demo:
+            # Serialize the count and insert even across different agents.
+            await conn.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (scope.user,)
+            )
             limit = get_settings().demo_eval_limit
             cur = await conn.execute(
                 "SELECT count(*) AS n FROM eval_runs WHERE created_by = %s", (scope.user,)
@@ -226,7 +230,7 @@ async def start_eval(
                 scope.user,
             ),
         )
-        await enqueue(conn, eval_id=eval_id)
+        await enqueue(conn, is_demo=scope.is_demo, eval_id=eval_id)
     return {"id": eval_id, "status": "queued"}
 
 

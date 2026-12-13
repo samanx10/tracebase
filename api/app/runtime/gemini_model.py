@@ -14,6 +14,7 @@ from google.genai import types
 
 from app.runtime.model import (
     AssistantMessage,
+    BudgetExceeded,
     Message,
     ModelError,
     ModelTurn,
@@ -114,11 +115,29 @@ class GeminiModelClient:
         system: str,
         messages: Sequence[Message],
         tools: Sequence[ToolSpec],
+        remaining_tokens: int,
     ) -> ModelTurn:
         try:
-            response = await self._client.aio.models.generate_content(
-                model=model, contents=to_contents(messages), config=to_config(system, tools)
+            contents = to_contents(messages)
+            config = to_config(system, tools)
+            count = await self._client.aio.models.count_tokens(
+                model=model,
+                contents=contents,
+                config=types.CountTokensConfig(
+                    system_instruction=system,
+                    tools=[t for t in config.tools or [] if isinstance(t, types.Tool)] or None,
+                ),
             )
+            if count.total_tokens is None or count.total_tokens >= remaining_tokens:
+                raise BudgetExceeded("Prompt leaves no room for a response within the token budget")
+            config.max_output_tokens = remaining_tokens - count.total_tokens
+            response = await self._client.aio.models.generate_content(
+                model=model, contents=contents, config=config
+            )
+            if response.usage_metadata is None or not response.usage_metadata.prompt_token_count:
+                raise ModelError("Gemini returned no token accounting")
+        except ModelError:
+            raise
         except Exception as exc:  # SDK raises several error types; all mean the same here.
             raise ModelError(f"Gemini call failed: {type(exc).__name__}: {exc}") from exc
         return from_response(response, model)

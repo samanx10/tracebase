@@ -11,16 +11,18 @@ call that was billed before a crash still counts.
 
 import logging
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any
 
 from psycopg.types.json import Jsonb
 
 from app.db import DbPool, one
 from app.queue import Lease, LeaseLost, fenced
-from app.runtime import checkpoint, executions
+from app.runtime import budget, checkpoint, executions
 from app.runtime.approval import decide
 from app.runtime.checkpoint import Checkpoint
 from app.runtime.model import (
+    BudgetExceeded,
     ModelError,
     ModelRouter,
     ModelUnavailable,
@@ -69,6 +71,13 @@ async def execute_run(pool: DbPool, models: ModelRouter, run_id: str, lease: Lea
         )
         version = await one(cur)
         cp = await checkpoint.load(conn, run_id)
+        # A worker may have persisted usage before it could checkpoint the turn.
+        cur = await conn.execute(
+            "SELECT coalesce(sum(input_tokens + output_tokens), 0) AS used FROM spans"
+            " WHERE run_id = %s AND kind = 'llm' AND status = 'ok'",
+            (run_id,),
+        )
+        remaining = lease.token_budget - (await one(cur))["used"]
 
     spans = await SpanWriter.resume(pool, run_id)
     await spans.abandon_open(keep=cp.root_span_id if cp else None)
@@ -79,7 +88,7 @@ async def execute_run(pool: DbPool, models: ModelRouter, run_id: str, lease: Lea
             await checkpoint.save(conn, run_id, cp)
 
     try:
-        outcome = await _loop(pool, lease, run_id, spans, models, version, cp)
+        outcome = await _loop(pool, lease, run_id, spans, models, version, cp, remaining)
     except LeaseLost:
         raise
     except Exception as exc:
@@ -119,6 +128,7 @@ async def _finish(
             "version": version["number"],
             "steps": cp.step,
             "attempt": lease.attempt,
+            "token_budget": lease.token_budget,
             **({"error_code": outcome.error_code} if outcome.error_code else {}),
         },
         **totals,
@@ -149,6 +159,7 @@ async def _loop(
     models: ModelRouter,
     version: dict[str, Any],
     cp: Checkpoint,
+    remaining: int,
 ) -> Outcome:
     model = version["model"]
     try:
@@ -164,6 +175,8 @@ async def _loop(
             await checkpoint.save(conn, run_id, cp)
 
     while True:
+        if remaining <= 0:
+            return _failed("budget_exceeded", "Run token budget exhausted")
         pending = checkpoint.pending_calls(cp.messages)
         if pending:
             for index, call in pending:
@@ -183,10 +196,20 @@ async def _loop(
             parent_id=cp.root_span_id,
             input={"step": cp.step, "messages": len(cp.messages)},
         )
+        reservation = None
         try:
+            reservation = await budget.reserve(pool, lease, model, remaining)
             turn = await client.generate(
-                model=model, system=version["system_prompt"], messages=cp.messages, tools=specs
+                remaining_tokens=remaining,
+                model=model,
+                system=version["system_prompt"],
+                messages=cp.messages,
+                tools=specs,
             )
+        except BudgetExceeded as exc:
+            await budget.settle(pool, lease, reservation, Decimal(0))
+            await spans.finish(llm, status="error", attrs={"model": model, "error": str(exc)})
+            return _failed("budget_exceeded", str(exc))
         except ModelError as exc:
             await spans.finish(llm, status="error", attrs={"model": model, "error": str(exc)[:300]})
             return _failed("model_error", str(exc))
@@ -208,6 +231,12 @@ async def _loop(
             output_tokens=turn.usage.output_tokens,
             cost_usd=cost,
         )
+        await budget.settle(pool, lease, reservation, cost)
+        remaining -= (
+            turn.usage.input_tokens + turn.usage.cached_input_tokens + turn.usage.output_tokens
+        )
+        if remaining < 0 or (remaining == 0 and turn.tool_calls):
+            return _failed("budget_exceeded", "Run token budget exhausted")
         cp.messages.append(turn.as_message())
 
         if not turn.tool_calls:

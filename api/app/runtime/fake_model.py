@@ -86,6 +86,7 @@ class FakeModelClient:
         system: str,
         messages: Sequence[Message],
         tools: Sequence[ToolSpec],
+        remaining_tokens: int,
     ) -> ModelTurn:
         prompt_text = system + "".join(_message_text(m) for m in messages)
         tool_names = {t.name for t in tools}

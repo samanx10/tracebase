@@ -1,5 +1,7 @@
+from decimal import Decimal
 from functools import lru_cache
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -30,6 +32,9 @@ class Settings(BaseSettings):
     # Vertex AI. Gemini models are enabled only when the project is set.
     google_cloud_project: str | None = None
     google_cloud_location: str = "global"
+
+    run_token_budget: int = Field(default=32768, gt=0, le=200000)
+    demo_daily_budget_usd: Decimal = Field(default=Decimal("1.00"), ge=0)
 
     # Public demo: runs allowed per demo session (the plan's Day 1 cap).
     demo_run_limit: int = 5

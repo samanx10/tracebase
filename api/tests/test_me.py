@@ -28,7 +28,7 @@ class FakeJwks:
         return SimpleNamespace(key=KEY.public_key())
 
 
-def make_token(key=KEY, **overrides) -> str:
+def make_token(key: Ed25519PrivateKey = KEY, /, **overrides: object) -> str:
     now = int(time.time())
     claims = {
         "sub": "user_123",
@@ -78,7 +78,7 @@ def test_tampered_payload_is_rejected(client):
 
 
 def test_token_signed_by_another_key_is_rejected(client):
-    assert get_me(client, make_token(key=OTHER_KEY)).status_code == 401
+    assert get_me(client, make_token(OTHER_KEY)).status_code == 401
 
 
 @pytest.mark.parametrize(
@@ -99,7 +99,7 @@ def test_invalid_claims_are_rejected(client, overrides):
 def test_unsigned_token_is_rejected(client):
     unsigned = jwt.encode(
         {"sub": "x", "iss": SETTINGS.auth_issuer, "aud": SETTINGS.auth_audience, "role": "admin"},
-        key=None,
+        key="",
         algorithm="none",
     )
     assert get_me(client, unsigned).status_code == 401

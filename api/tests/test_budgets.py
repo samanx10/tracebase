@@ -1,0 +1,148 @@
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from decimal import Decimal
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from google.genai import types
+
+from app import queue
+from app.config import get_settings
+from app.runtime import budget
+from app.runtime.gemini_model import GeminiModelClient
+from app.runtime.model import BudgetExceeded, ModelRouter, Usage, UserMessage
+from tests.test_durability import Crash, Model, crash_then_resume, sql, start
+from tests.test_release_api import BETTER_PROMPT, eval_of, new_version
+from tests.test_runs_api import VALID, load_sample, run, text_turn, tool_turn, use_model
+
+PAID = "gemini-3.5-flash"
+
+
+def test_cached_tokens_count_and_exhaustion_blocks_tools(client, monkeypatch):
+    monkeypatch.setattr(get_settings(), "run_token_budget", 20)
+    turn = replace(tool_turn("search_runbooks", {"query": "vpn"}), usage=Usage(10, 5, 5))
+    use_model(client, Model(turn))
+    result = run(client, load_sample(client)["id"])
+    assert result["error_code"] == "budget_exceeded"
+    assert result["input_tokens"] == 15 and result["output_tokens"] == 5
+    assert [s["kind"] for s in result["spans"]] == ["agent", "llm"]
+
+
+def test_exact_budget_allows_final_answer(client, monkeypatch):
+    monkeypatch.setattr(get_settings(), "run_token_budget", 15)
+    use_model(client, Model(text_turn(VALID)))
+    assert run(client, load_sample(client)["id"])["status"] == "succeeded"
+
+
+def test_resume_keeps_usage_and_original_allowance(client, monkeypatch):
+    monkeypatch.setattr(get_settings(), "run_token_budget", 29)
+    use_model(client, Model(text_turn("bad json"), Crash(), text_turn(VALID)))
+    rid = start(client, load_sample(client)["id"])
+    monkeypatch.setattr(get_settings(), "run_token_budget", 1000)
+    crash_then_resume(client)
+    result = client.get(f"/runs/{rid}").json()
+    assert result["error_code"] == "budget_exceeded"
+    assert result["input_tokens"] + result["output_tokens"] == 30
+
+
+@pytest.mark.parametrize("kind,limit", [("runs", 5), ("evals", 3)])
+def test_concurrent_session_limits(client, caller, kind, limit):
+    caller.act_as(project=caller.principal.workspace, role="demo")
+    aid = load_sample(client)["id"]
+    body = (
+        {"ticket": "VPN"}
+        if kind == "runs"
+        else {"candidate_version_id": new_version(client, aid, BETTER_PROMPT)["id"]}
+    )
+
+    def submit(_):
+        return client.post(f"/agents/{aid}/{kind}", json=body).status_code
+
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        codes = list(executor.map(submit, range(8)))
+    assert codes.count(202) == limit and codes.count(429) == 8 - limit
+
+
+@pytest.fixture
+def demo(client, caller, monkeypatch):
+    caller.act_as(project=caller.principal.workspace, role="demo")
+    monkeypatch.setattr(get_settings(), "sample_agent_model", PAID)
+    sql(client, "DELETE FROM demo_spend")
+    return load_sample(client)["id"]
+
+
+def test_global_reservation_serializes_workers(client, demo, monkeypatch):
+    monkeypatch.setattr(get_settings(), "demo_daily_budget_usd", Decimal("0.30"))
+    for _ in range(2):
+        start(client, demo)
+
+    async def compete(pool):
+        lease = await queue.claim(pool, owner="test", lease_seconds=30)
+        assert lease and lease.is_demo
+        try:
+            return await budget.reserve(pool, lease, PAID, lease.token_budget)
+        except BudgetExceeded:
+            return None
+
+    async def both(pool):
+        return await asyncio.gather(compete(pool), compete(pool))
+
+    results = client.portal.call(both, client.app.state.pool)
+    assert results.count(None) == 1
+
+
+def test_demo_charges_actual_usage_and_rejects_over_budget_eval(client, demo, monkeypatch):
+    model = Model(replace(text_turn(VALID), model=PAID))
+    client.app.state.models = ModelRouter({"gemini": model, "fake": model})
+    assert run(client, demo)["status"] == "succeeded"
+    assert sql(client, "SELECT committed_usd FROM demo_spend") == [
+        {"committed_usd": Decimal("0.000060")}
+    ]
+    monkeypatch.setattr(get_settings(), "demo_daily_budget_usd", Decimal(0))
+    candidate = new_version(client, demo, BETTER_PROMPT)
+    result = eval_of(client, demo, candidate["id"])
+    assert result["status"] == "error" and result["verdict"] is None
+    assert run(client, demo)["error_code"] == "budget_exceeded"
+    assert model.calls == 2  # first offline candidate ran, paid baseline was blocked
+
+
+def test_crashed_paid_call_keeps_its_reservation(client, demo, monkeypatch):
+    monkeypatch.setattr(get_settings(), "demo_daily_budget_usd", Decimal("0.30"))
+    model = Model(Crash(), replace(text_turn(VALID), model=PAID))
+    client.app.state.models = ModelRouter({"gemini": model})
+    rid = start(client, demo)
+    crash_then_resume(client)
+    assert client.get(f"/runs/{rid}").json()["error_code"] == "budget_exceeded"
+    assert model.calls == 1
+
+
+def test_gemini_bounds_generation_by_remaining_prompt_allowance(monkeypatch):
+    sdk = MagicMock()
+    monkeypatch.setattr("app.runtime.gemini_model.genai.Client", lambda **kw: sdk)
+    models = sdk.aio.models
+    models.count_tokens = AsyncMock(return_value=types.CountTokensResponse(total_tokens=20))
+    models.generate_content = AsyncMock(
+        return_value=types.GenerateContentResponse(
+            candidates=[types.Candidate(content=types.Content(parts=[types.Part(text=VALID)]))],
+            usage_metadata=types.GenerateContentResponseUsageMetadata(prompt_token_count=20),
+        )
+    )
+    client = GeminiModelClient("test", "global")
+
+    def generate(limit):
+        return asyncio.run(
+            client.generate(
+                model=PAID,
+                system="test",
+                messages=[UserMessage("x")],
+                tools=[],
+                remaining_tokens=limit,
+            )
+        )
+
+    with pytest.raises(BudgetExceeded):
+        generate(20)
+    models.generate_content.assert_not_called()
+    generate(35)
+    assert models.generate_content.call_args.kwargs["config"].max_output_tokens == 15

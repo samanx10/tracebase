@@ -156,8 +156,14 @@ async def _score(
     run_id = await _case_run(pool, lease, ev, eval_id, version_id, case)
     await execute_run(pool, models, run_id, lease)
     async with pool.connection() as conn:
-        cur = await conn.execute("SELECT status, output FROM runs WHERE id = %s", (run_id,))
+        cur = await conn.execute(
+            "SELECT status, output, error_code FROM runs WHERE id = %s", (run_id,)
+        )
         run = await one(cur)
+    if run["error_code"] == "budget_exceeded":
+        raise RuntimeError("Evaluation stopped because a run exceeded its budget")
+    if run["error_code"] in {"model_error", "model_unavailable", "internal_error"}:
+        raise RuntimeError(f"Evaluation interrupted by {run['error_code']}")
     score = score_case(case["expected"], run)
     async with fenced(pool, lease) as conn:
         await conn.execute(

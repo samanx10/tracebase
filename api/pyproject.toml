@@ -32,8 +32,7 @@ testpaths = ["tests"]
 pythonpath = ["."]
 
 [tool.pyright]
-# Production code only for now; tests are exercised by pytest (typing them is a TODO in STATUS.md).
-include = ["app"]
+include = ["app", "tests", "benchmarks"]
 venvPath = "."
 venv = ".venv"
 pythonVersion = "3.12"

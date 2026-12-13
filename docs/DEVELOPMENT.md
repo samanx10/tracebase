@@ -92,3 +92,29 @@ cd api && uv run ruff check . && uv run ruff format --check . && uv run pyright 
 ```
 
 CI runs the same on every push (`.github/workflows/ci.yml`). Deploying: [`DEPLOYMENT.md`](DEPLOYMENT.md).
+
+## Runtime limits
+
+Apply migration 004 before starting the new API or worker. The API snapshots
+`RUN_TOKEN_BUDGET` (default 32768) on each job. Each eval case run has its own
+allowance. Cached input, ordinary input and output including thinking all count.
+Gemini counts the prompt before generation and receives the remaining output limit.
+Recovery subtracts recorded usage even if the worker died before checkpointing.
+Usage a provider never returned cannot be reconstructed from a checkpoint.
+
+`DEMO_DAILY_BUDGET_USD` defaults to 1.00 across all anonymous runs and evals.
+Set it on every worker. Zero disables paid demo calls. Each call reserves the
+remaining token allowance at the highest applicable table rate before dispatch.
+Unused funds return after usage is recorded. An uncertain charge keeps the
+reservation until UTC midnight. This can reject a call near the limit even when
+its eventual cost would have fit. Unknown paid models are refused. Offline
+models need no funds. This limits estimated spend using the local rate table,
+not the cloud invoice. Keep billing alerts enabled.
+
+## Structured output check
+
+From `api/`, run `uv run python -m benchmarks.validity` for an offline smoke test.
+With Vertex credentials and `GOOGLE_CLOUD_PROJECT`, adding
+`--model gemini-3.5-flash` makes 30 billable generations outside the demo.
+This measures first-answer schema validity with tools disabled and no repair retry.
+It does not measure classification accuracy or end-to-end agent reliability.
