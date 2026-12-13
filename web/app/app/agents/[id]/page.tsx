@@ -178,7 +178,7 @@ async function Agent({ params }: Pick<PageProps<"/app/agents/[id]">, "params">) 
 
       <Section
         title={`Cases (${cases.length})`}
-        description="The regression set. Save any run as a case from its page; the expected category is yours to set."
+        description="Save a finished run with its expected category and tool rules."
       >
         {cases.length === 0 ? (
           <p className="text-sm text-muted">No cases. Open a run and save it as a case.</p>
@@ -198,7 +198,11 @@ async function Agent({ params }: Pick<PageProps<"/app/agents/[id]">, "params">) 
                     <TableCell className="truncate text-sm text-fg" title={c.input.ticket}>
                       {c.name}
                     </TableCell>
-                    <TableCell className="font-mono text-xs text-fg">{c.expected.category}</TableCell>
+                    <TableCell className="whitespace-normal break-words font-mono text-xs text-fg">
+                      {c.expected.category}
+                      {c.expected.must_call?.map((name) => <div key={name}>Require {name}</div>)}
+                      {c.expected.must_not_call?.map((name) => <div key={name}>Forbid {name}</div>)}
+                    </TableCell>
                     <TableCell className="text-right font-mono text-xs text-muted">
                       {c.source_run_id ? (
                         <Link href={`/app/runs/${c.source_run_id}`} className="hover:text-fg">

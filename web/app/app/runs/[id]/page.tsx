@@ -112,7 +112,14 @@ async function Run({ params }: Pick<PageProps<"/app/runs/[id]">, "params">) {
           title="Keep as a test"
           description={`Save this ticket and its recorded tool results for future evaluations of ${run.agent_name}.`}
         >
-          <SaveCaseForm agentId={run.agent_id} runId={run.id} suggested={suggested} />
+          <SaveCaseForm
+            agentId={run.agent_id}
+            runId={run.id}
+            suggested={suggested}
+            recordedTools={Array.from(new Set(
+              run.spans.filter((s) => s.kind === "tool" && s.status === "ok").map((s) => s.name.slice(5)),
+            ))}
+          />
         </Section>
       ) : null}
 

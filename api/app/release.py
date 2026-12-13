@@ -8,7 +8,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, HTTPException, Path, status
 from psycopg.types.json import Jsonb
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from app.agents import AgentId, VersionFields, content_hash
 from app.config import get_settings
@@ -22,10 +22,29 @@ EvalId = Annotated[str, Path(pattern=r"^evr_[0-9a-f]{12}$")]
 Category = Literal["access", "network", "hardware", "software", "security", "other"]
 
 
+ToolName = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_.-]{1,100}$")]
+
+
 class CaseCreate(BaseModel):
     run_id: str = Field(pattern=r"^run_[0-9a-f]{12}$")
     expected_category: Category
+    must_call: list[ToolName] = Field(default_factory=list, max_length=10)
+    must_not_call: list[ToolName] = Field(default_factory=list, max_length=10)
     name: str | None = Field(default=None, min_length=1, max_length=120)
+
+    @model_validator(mode="after")
+    def disjoint_rules(self):
+        if set(self.must_call) & set(self.must_not_call):
+            raise ValueError("A tool cannot be both required and forbidden")
+        return self
+
+    def expectations(self) -> dict[str, Any]:
+        expected: dict[str, Any] = {"category": self.expected_category}
+        if self.must_call:
+            expected["must_call"] = sorted(set(self.must_call))
+        if self.must_not_call:
+            expected["must_not_call"] = sorted(set(self.must_not_call))
+        return expected
 
 
 class EvalCreate(BaseModel):
@@ -137,6 +156,13 @@ async def save_case(
             raise _conflict("This run was made by an eval; save the original run instead.")
         if run["status"] in ("queued", "running"):
             raise _conflict("Wait for the run to finish before saving a case.")
+        if body.must_call:
+            cur = await conn.execute(
+                "SELECT tool FROM tool_executions WHERE run_id = %s AND ok", (body.run_id,)
+            )
+            missing = set(body.must_call) - {row["tool"] for row in await cur.fetchall()}
+            if missing:
+                raise _conflict("No successful recording for " + ", ".join(sorted(missing)))
         name = body.name or _case_name(run["input"]["ticket"])
         cur = await conn.execute(
             "INSERT INTO eval_cases (id, project_id, agent_id, name, input, expected,"
@@ -150,7 +176,7 @@ async def save_case(
                 agent_id,
                 name,
                 Jsonb(run["input"]),
-                Jsonb({"category": body.expected_category}),
+                Jsonb(body.expectations()),
                 body.run_id,
                 scope.user,
                 body.run_id,

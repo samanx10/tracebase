@@ -24,11 +24,13 @@ export type AgentDetail = Agent & {
   versions: Version[];
 };
 
+type Expectations = { category: Category; must_call?: string[]; must_not_call?: string[] };
+
 export type EvalCase = {
   id: string;
   name: string;
   input: { ticket: string };
-  expected: { category: Category };
+  expected: Expectations;
   source_run_id: string | null;
   created_at: string;
 };
@@ -54,12 +56,20 @@ export type EvalSummary = {
   promotable: boolean;
 };
 
-export type ScoreDetail = { expected: string; got: string | null; run_status?: string };
+export type ScoreDetail = {
+  expected: string;
+  got: string | null;
+  run_status?: string;
+  error_code?: string | null;
+  checks?: Partial<Record<"category_match" | "schema_valid" | "must_call" | "must_not_call", boolean>>;
+  missing_tools?: string[];
+  forbidden_tools?: string[];
+};
 
 export type EvalCaseResult = {
   case_id: string;
   name: string;
-  expected: { category: Category };
+  expected: Expectations;
   candidate_score: number | null;
   candidate_detail: ScoreDetail | null;
   candidate_run_id: string | null;

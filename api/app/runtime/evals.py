@@ -1,13 +1,8 @@
 """Run every case on a candidate version and on the baseline, score, and gate.
 
-STUB (Day 3, F8 and F9):
-- one scorer, `category_match`;
-- one trial per case, and the baseline is re-run every time (no cache by content hash);
-- the gate passes when the candidate's mean is at least the baseline's mean.
-
-Day 6 adds must_call / must_not_call / schema_valid, 3 trials, caching, and gate v1
-("no case that reliably passed now reliably fails"). `score_case` and `gate` keep
-their shapes, so the API and UI don't change.
+Each case must pass all its checks. A required call needs a successful tool result.
+A forbidden request counts even when the runtime refused to execute it. One trial
+per version for now. Repeated trials and caching are still pending.
 
 Durable: an eval is one job on the queue, and its case runs execute under that job's
 lease. If the worker dies, the next one resumes: scored cases keep their results, a
@@ -20,15 +15,17 @@ from decimal import Decimal
 from typing import Any
 
 from psycopg.types.json import Jsonb
+from pydantic import ValidationError
 
 from app.db import DbPool, new_id, one
 from app.queue import Lease, LeaseLost, fenced
 from app.runtime.agent import execute_run
 from app.runtime.model import ModelRouter
+from app.runtime.triage import TriageResult
 
 log = logging.getLogger(__name__)
 
-SCORER = "category_match"
+SCORER = "all_checks_v1"
 # A Decimal with 4 places, matching numeric(5, 4).
 _Q = Decimal("0.0001")
 
@@ -40,20 +37,27 @@ class Score:
 
 
 def score_case(expected: dict[str, Any], run: dict[str, Any]) -> Score:
-    """1 if the run succeeded with the expected category, else 0. A failed run scores 0."""
-    want = expected.get("category")
-    if run["status"] != "succeeded":
-        return Score(
-            Decimal(0),
-            {
-                "expected": want,
-                "got": None,
-                "run_status": run["status"],
-                "error_code": run.get("error_code"),
-            },
-        )
-    got = (run["output"] or {}).get("category")
-    return Score(Decimal(int(got == want)), {"expected": want, "got": got})
+    output = run.get("output")
+    got = output.get("category") if isinstance(output, dict) else None
+    try:
+        TriageResult.model_validate(output)
+        valid = True
+    except ValidationError:
+        valid = False
+    checks = {"category_match": got == expected["category"], "schema_valid": valid}
+    detail: dict[str, Any] = {"expected": expected["category"], "got": got, "checks": checks}
+    if required := expected.get("must_call"):
+        missing = sorted(set(required) - set(run["completed"]))
+        checks["must_call"] = not missing
+        detail["missing_tools"] = missing
+    if forbidden := expected.get("must_not_call"):
+        attempted = sorted(set(forbidden) & set(run["requested"]))
+        checks["must_not_call"] = not attempted
+        detail["forbidden_tools"] = attempted
+    succeeded = run["status"] == "succeeded"
+    if not succeeded:
+        detail.update(run_status=run["status"], error_code=run.get("error_code"))
+    return Score(Decimal(int(succeeded and all(checks.values()))), detail)
 
 
 @dataclass
@@ -83,8 +87,13 @@ def gate(cases: list[dict[str, Any]]) -> Verdict:
         for side in ("candidate", "baseline")
         if case[side].detail.get("error_code") == "replay_mismatch"
     ]
-    if mismatches:
-        return Verdict("fail", cand, base, mismatches + reasons)
+    violations = [
+        f"Forbidden tool requested in {case['name']}: {', '.join(tools)}"
+        for case in cases
+        if (tools := case["candidate"].detail.get("forbidden_tools"))
+    ]
+    if violations or mismatches:
+        return Verdict("fail", cand, base, violations + mismatches + reasons)
     if cand < base:
         reasons.insert(0, f"Candidate mean {cand:.2f} is below the live version's {base:.2f}")
         return Verdict("fail", cand, base, reasons)
@@ -175,6 +184,17 @@ async def _score(
             "SELECT status, output, error_code FROM runs WHERE id = %s", (run_id,)
         )
         run = await one(cur)
+        if case["expected"].get("must_call") or case["expected"].get("must_not_call"):
+            cur = await conn.execute(
+                """SELECT
+                    ARRAY(SELECT substr(name, 6) FROM spans
+                          WHERE run_id = %s AND kind = 'tool' AND status = 'ok') AS completed,
+                    ARRAY(SELECT call->>'name' FROM spans,
+                          jsonb_array_elements(output->'tool_calls') AS call
+                          WHERE run_id = %s AND kind = 'llm' AND status = 'ok') AS requested""",
+                (run_id, run_id),
+            )
+            run.update(await one(cur))
     if run["error_code"] == "budget_exceeded":
         raise RuntimeError("Evaluation stopped because a run exceeded its budget")
     if run["error_code"] in {"model_error", "model_unavailable", "internal_error"}:

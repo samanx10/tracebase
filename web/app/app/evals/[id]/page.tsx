@@ -99,7 +99,7 @@ async function Eval({ params }: Pick<PageProps<"/app/evals/[id]">, "params">) {
       {ev.status === "done" ? (
         <Section
           title="Gate"
-          description="Day 3 gate: one scorer (category match), one trial per case. Passes when the candidate's mean is at least the live version's."
+          description="One trial per case. The candidate must match or beat the live mean. Forbidden requests by the candidate and replay mismatches block promotion."
         >
           <Card className="py-5">
             <CardContent className="px-5">
@@ -166,16 +166,26 @@ function CaseRow({ result }: { result: EvalCaseResult }) {
 function ScoreCell({ score, detail, runId }: { score: number | null; detail: ScoreDetail | null; runId: string | null }) {
   if (score === null || !detail || !runId) return <Skeleton className="h-5 w-20" />;
   const pass = score >= 1;
+  const failures = [
+    detail.error_code,
+    detail.checks?.category_match === false && "Wrong category",
+    detail.checks?.schema_valid === false && "Invalid output",
+    ...((detail.missing_tools ?? []).map((name) => `Missing ${name}`)),
+    ...((detail.forbidden_tools ?? []).map((name) => `Requested ${name}`)),
+  ].filter(Boolean);
   return (
     <Link
       href={`/app/runs/${runId}`}
       className={cn(
-        "inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-xs transition-colors",
+        "inline-flex max-w-full items-center gap-1.5 whitespace-normal break-words rounded-md border px-2 py-0.5 font-mono text-xs transition-colors",
         pass ? "border-pass/25 text-pass hover:bg-pass/10" : "border-fail/25 text-fail hover:bg-fail/10",
       )}
     >
       {pass ? <Check className="size-3" /> : <X className="size-3" />}
-      {detail.got ?? detail.run_status ?? "—"}
+      <span>
+        {detail.got ?? detail.run_status ?? "Unknown"}
+        {failures.length > 0 && <span className="block">{failures.join(" · ")}</span>}
+      </span>
     </Link>
   );
 }

@@ -26,7 +26,20 @@ export async function saveCase(_prev: ActionState, form: FormData): Promise<Acti
   if (!AGENT_ID.test(agentId) || !RUN_ID.test(runId)) return { error: "Unknown run." };
   if (!CATEGORIES.includes(category)) return { error: "Pick a category." };
 
-  const result = await apiPost(`/agents/${agentId}/cases`, { run_id: runId, expected_category: category });
+  const required = form.getAll("required").map(String);
+  const forbidden = field(form, "forbidden").split(",").map((name) => name.trim()).filter(Boolean);
+  if (forbidden.length > 10 || forbidden.some((name) => !/^[a-zA-Z0-9_.-]{1,100}$/.test(name))) {
+    return { error: "Enter up to ten comma-separated tool names." };
+  }
+  if (forbidden.some((name) => required.includes(name))) {
+    return { error: "A tool cannot be both required and forbidden." };
+  }
+  const result = await apiPost(`/agents/${agentId}/cases`, {
+    run_id: runId,
+    expected_category: category,
+    must_call: required,
+    must_not_call: forbidden,
+  });
   if (!result.ok) return { error: result.error };
   revalidatePath(`/app/runs/${runId}`);
   revalidatePath(`/app/agents/${agentId}`);

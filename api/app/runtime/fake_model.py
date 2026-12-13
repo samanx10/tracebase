@@ -7,7 +7,7 @@ network or a bill. It is labelled `fake-triage` everywhere it appears.
 
 It reads two things from the system prompt, so a prompt change can make it better
 or worse and the eval gate has something real to catch offline:
-- it searches the runbooks only if the prompt mentions runbooks;
+- it searches the runbooks only if the instructions mention runbooks;
 - it only uses categories the prompt names (all of them if it names none).
 Delete "security" from the sample prompt and phishing tickets become "other".
 """
@@ -93,7 +93,9 @@ class FakeModelClient:
         searched = any(isinstance(m, ToolResultMessage) for m in messages)
         ticket = _ticket(messages)
 
-        wants_search = re.search(r"\brunbooks?\b", system, re.I) is not None
+        # The JSON example mentions a runbook even without a search instruction.
+        instructions = system.partition("Reply with only a JSON object")[0]
+        wants_search = re.search(r"\brunbooks?\b", instructions, re.I) is not None
         if "search_runbooks" in tool_names and wants_search and not searched:
             query = re.sub(r"\s+", " ", ticket.removeprefix("Ticket:")).strip()[:300]
             call = ToolCall(id="call_1", name="search_runbooks", args={"query": query})

@@ -119,7 +119,12 @@ def test_the_gate_catches_a_planted_regression(client):
     assert "below" in ev["reasons"][0]
     assert "Regressed: Phishing email reported" in ev["reasons"]
     phishing = next(r for r in ev["results"] if r["name"] == "Phishing email reported")
-    assert phishing["candidate_detail"] == {"expected": "security", "got": "other"}
+    assert phishing["candidate_detail"]["got"] == "other"
+    assert phishing["candidate_detail"]["checks"] == {
+        "category_match": False,
+        "schema_valid": True,
+        "must_call": True,
+    }
     assert phishing["baseline_score"] == 1.0
 
 
@@ -249,9 +254,12 @@ def test_tool_spans_record_the_approval_decision(client):
 
 
 def test_score_and_gate_units():
-    ok = {"status": "succeeded", "output": {"category": "network"}}
+    from app.runtime.triage import parse_triage
+    from tests.test_runs_api import VALID
+
+    ok = {"status": "succeeded", "output": parse_triage(VALID).model_dump()}
     assert score_case({"category": "network"}, ok).value == 1
-    assert score_case({"category": "access"}, ok).detail == {"expected": "access", "got": "network"}
+    assert not score_case({"category": "access"}, ok).detail["checks"]["category_match"]
     failed = {"status": "failed", "output": None}
     assert score_case({"category": "network"}, failed).value == 0
 
@@ -325,3 +333,79 @@ def test_unrecorded_calls_fail_without_live_fallback(client):
     assert detail["error_code"] == "replay_mismatch"
     assert detail["spans"][-1]["status"] == "error"
     assert row["candidate_score"] == 0
+
+
+def test_correct_category_alone_does_not_pass_invalid_schema():
+    score = score_case(
+        {"category": "network"}, {"status": "succeeded", "output": {"category": "network"}}
+    )
+    assert score.value == 0
+    assert score.detail["checks"] == {"category_match": True, "schema_valid": False}
+
+
+def test_required_tool_needs_a_successful_result_and_forbidden_attempt_blocks_tied_gate(client):
+    from tests.test_runs_api import VALID, text_turn, tool_turn
+
+    aid = setup(client)["id"]
+    source = run(client, aid)
+    rules = {
+        "run_id": source["id"],
+        "expected_category": "network",
+        "must_call": ["search_runbooks"],
+        "must_not_call": ["reset_password"],
+    }
+    assert (
+        client.post(
+            f"/agents/{aid}/cases", json={**rules, "must_call": ["reset_password"]}
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(f"/agents/{aid}/cases", json={**rules, "must_call": ["another"]}).status_code
+        == 409
+    )
+    saved = client.post(f"/agents/{aid}/cases", json=rules).json()
+    candidate = new_version(client, aid, BETTER_PROMPT)
+    passing = eval_of(client, aid, candidate["id"])
+    assert passing["verdict"] == "pass"
+    row = next(r for r in passing["results"] if r["case_id"] == saved["id"])
+    assert row["candidate_detail"]["checks"] == {
+        "category_match": True,
+        "schema_valid": True,
+        "must_call": True,
+        "must_not_call": True,
+    }
+
+    class ForbiddenRequest:
+        async def generate(self, **kwargs):
+            if len(kwargs["messages"]) == 1:
+                return tool_turn("reset_password", {})
+            return text_turn(VALID)
+
+    use_model(client, ForbiddenRequest())
+    ev = eval_of(client, aid, candidate["id"])
+    assert ev["candidate_score"] == ev["baseline_score"]
+    assert ev["verdict"] == "fail" and not ev["promotable"]
+    assert ev["reasons"][0].startswith("Forbidden tool requested")
+    row = next(r for r in ev["results"] if r["case_id"] == saved["id"])
+    assert row["candidate_detail"]["forbidden_tools"] == ["reset_password"]
+    assert row["candidate_detail"]["missing_tools"] == ["search_runbooks"]
+
+
+def test_removing_runbook_instruction_regresses_even_with_correct_categories(client):
+    aid = setup(client)["id"]
+    candidate = new_version(
+        client,
+        aid,
+        SYSTEM_PROMPT.replace(
+            "Search the runbooks before you answer, and cite the runbook you used.", ""
+        ),
+    )
+    ev = eval_of(client, aid, candidate["id"])
+    assert ev["verdict"] == "fail" and ev["baseline_score"] == 1 and ev["candidate_score"] == 0
+    for case in ev["results"]:
+        assert case["candidate_detail"]["checks"] == {
+            "schema_valid": True,
+            "category_match": True,
+            "must_call": False,
+        }

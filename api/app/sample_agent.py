@@ -28,12 +28,12 @@ SAMPLE_CASES: list[dict[str, object]] = [
     {
         "name": "VPN authentication failure",
         "input": {"ticket": SAMPLE_TICKET},
-        "expected": {"category": "network"},
+        "expected": {"category": "network", "must_call": ["search_runbooks"]},
     },
     {
         "name": "Locked out after failed logins",
         "input": {"ticket": "My account is locked after too many failed logins. I can't log in."},
-        "expected": {"category": "access"},
+        "expected": {"category": "access", "must_call": ["search_runbooks"]},
     },
     {
         "name": "Phishing email reported",
@@ -41,6 +41,6 @@ SAMPLE_CASES: list[dict[str, object]] = [
             "ticket": "I got a suspicious email asking me to confirm my payroll details."
             " I clicked the link but didn't type anything."
         },
-        "expected": {"category": "security"},
+        "expected": {"category": "security", "must_call": ["search_runbooks"]},
     },
 ]
