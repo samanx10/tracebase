@@ -45,7 +45,7 @@ async function Eval({ params }: Pick<PageProps<"/app/evals/[id]">, "params">) {
 
   return (
     <>
-      <RefreshWhileActive active={isEvalActive(ev.status)} />
+      <RefreshWhileActive path={`/api/progress/evals/${ev.id}`} active={isEvalActive(ev.status)} />
       <PageHeader
         eyebrow={
           <>

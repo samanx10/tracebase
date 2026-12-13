@@ -60,3 +60,30 @@ async function errorDetail(res: Response): Promise<string> {
   }
   return res.statusText || "Request failed";
 }
+
+export async function apiEvents(path: string, signal: AbortSignal): Promise<Response> {
+  let token: string;
+  try {
+    ({ token } = await auth.api.getToken({ headers: await headers() }));
+  } catch {
+    return new Response(null, { status: 401 });
+  }
+
+  try {
+    const upstream = await fetch(`${API_URL}${path}`, {
+      headers: { Authorization: `Bearer ${token}`, Accept: "text/event-stream" },
+      cache: "no-store",
+      signal,
+    });
+    if (!upstream.ok) return new Response(null, { status: upstream.status });
+    return new Response(upstream.body, {
+      headers: {
+        "Content-Type": "text/event-stream",
+        "Cache-Control": "private, no-store, no-transform",
+        "X-Accel-Buffering": "no",
+      },
+    });
+  } catch {
+    return new Response(null, { status: 502 });
+  }
+}

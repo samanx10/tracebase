@@ -14,7 +14,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app import agents, metrics, release, runs, worker
+from app import agents, metrics, progress, release, runs, worker
 from app.config import Settings, get_settings
 from app.db import create_pool
 from app.main import app as kit_app
@@ -33,6 +33,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         await pool.open(wait=True, timeout=15)
         app.state.pool = pool
         app.state.models = worker.build_models(settings)
+        app.state.progress = progress.Progress()
+        listener = asyncio.create_task(app.state.progress.listen(settings.database_url))
         stop = asyncio.Event()
         background = None
         if settings.worker_enabled:
@@ -44,6 +46,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             stop.set()
             if background is not None:
                 await background
+            listener.cancel()
+            await asyncio.gather(listener, return_exceptions=True)
             await pool.close()
 
     app = FastAPI(title=settings.app_title, version="0.4.0", lifespan=lifespan)
@@ -60,6 +64,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(runs.router)
     app.include_router(release.router)
     app.include_router(metrics.router)
+    app.include_router(progress.router)
     return app
 
 

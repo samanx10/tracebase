@@ -118,3 +118,50 @@ With Vertex credentials and `GOOGLE_CLOUD_PROJECT`, adding
 `--model gemini-3.5-flash` makes 30 billable generations outside the demo.
 This measures first-answer schema validity with tools disabled and no repair retry.
 It does not measure classification accuracy or end-to-end agent reliability.
+
+## Traces and case replay
+
+Apply migrations through 006 before starting the API. Migration 005 snapshots
+completed tool executions for existing cases linked to a source run. New cases
+require a finished run. A snapshot is independent of the source after saving.
+Both eval versions replay recorded successes and errors at the same model step
+and call index when tool name and arguments match. A missing or different call
+at a requested position fails the run with `replay_mismatch` and blocks promotion.
+A case with no recorded calls cannot invoke a tool. Seeded cases have no snapshot
+and still run the local tools. Old runs without execution records cannot supply
+missing results. Save a fresh run if the original predates execution recording.
+A candidate that skips a tool entirely still needs the planned `must_call` scorer.
+
+Migration 006 sends committed run, span, eval and result changes to one Postgres
+listener per API process. The browser opens a same-origin EventSource at
+`/api/progress/runs/{id}` or `/api/progress/evals/{id}`. Next.js authenticates to
+the API and forwards the stream. Each connection begins with a project-scoped
+snapshot. Progress events coalesce page refreshes, and the done event ends the
+subscription. A dropped stream falls back to one-second refreshes while the
+browser reconnects. The API reconciles idle subscriptions every ten seconds.
+
+On streaming model calls, `ttft_ms` measures elapsed time from dispatch after
+token counting until the first visible text chunk or function call. Hidden
+thoughts and usage-only frames do not start the measurement. The offline model
+omits the field. Provider behavior was tested with simulated streams only.
+
+## Tracing overhead
+
+Run `uv run pytest -q -s tests/bench_tracing.py` from `api/` with local Postgres.
+Each execution alternates order across 5 warm-up pairs and 50 measured pairs.
+The timed section drains a single queued VPN ticket using the offline model.
+Both paths retain the durable root required by checkpoints, the queue and tool
+execution records. The traced path also persists two model spans and one tool
+span, including their notifications. There are no connected browser subscribers.
+
+Local medians on 2026-12-13 with Docker Postgres 17, milliseconds per job.
+
+| Trial | Root only | Root and child spans | Added time | Relative overhead |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 15.610 | 22.185 | 6.575 | 42.12% |
+| 2 | 15.569 | 22.165 | 6.596 | 42.37% |
+| 3 | 15.790 | 22.339 | 6.549 | 41.48% |
+
+The percentages use unrounded medians. These measure incremental child span
+persistence on a fast local workload. They exclude provider latency and cannot
+predict production overhead.

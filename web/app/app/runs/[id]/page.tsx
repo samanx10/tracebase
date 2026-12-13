@@ -47,7 +47,7 @@ async function Run({ params }: Pick<PageProps<"/app/runs/[id]">, "params">) {
 
   return (
     <>
-      <RefreshWhileActive active={isActive(run.status)} />
+      <RefreshWhileActive path={`/api/progress/runs/${run.id}`} active={isActive(run.status)} />
       <PageHeader
         eyebrow={
           <>
