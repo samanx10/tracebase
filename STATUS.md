@@ -8,7 +8,7 @@ landing-page claims only use steps at **R** or above.
 **N** naive: a real implementation with known gaps. **R** real: production-shaped, tested on its
 failure paths. **H** hardened: measured, load- and failure-tested.
 
-_Updated 2026-12-13 (Phase C scoring and regression suite implemented locally)._
+_Updated 2026-12-13 (Phase C evaluation and release gate implemented locally)._
 
 ## Release loop (F1–F11)
 
@@ -21,9 +21,9 @@ _Updated 2026-12-13 (Phase C scoring and regression suite implemented locally)._
 | F5 | Approval pause | S | `risk` on every tool; policy auto-approves and records `approval: auto` on the span. Day 6: high-risk calls pause the run |
 | F6 | Save as case | N | Finished runs snapshot completed tool calls and the expected category. Both sides replay matching calls. Unrecorded calls block promotion. Seeded cases still use live tools |
 | F7 | New version | N | Edit prompt, model, tools, steps; identical content refused; numbered under a row lock |
-| F8 | Evals | S | Category and schema checks plus optional required and forbidden tools. Per-check evidence stored. [Offline regression suite](docs/DEVELOPMENT.md#regression-suite) covers 25 cases. One trial per version, no cross-eval cache |
-| F9 | Gate | S | Blocks forbidden candidate requests and replay mismatches. Otherwise requires candidate mean ≥ live mean. Tests catch a missing category and a missing runbook search instruction |
-| F10 | Promote and roll back | N | Promotion needs a passing eval against the *current* live version (stale evals refused); compare-and-set pointer flip; append-only history; rollback undoes the last promotion |
+| F8 | Evals | N | Category and schema checks plus optional required and forbidden tools. Per-check evidence stored. [Offline regression suite](docs/DEVELOPMENT.md#regression-suite) covers 25 cases. Frozen suites and three resumable trials per side. Matching results reuse the original trace. Fresh reruns can bypass the cache |
+| F9 | Gate | N | Rejects failed safety trials, replay mismatches, 3/3 to 0/3 regressions and mean drops above tolerance. Five independent offline A/A comparisons produced zero false failures. The tolerance remains zero pending live calibration |
+| F10 | Promote and roll back | N | Promotion needs a passing eval against the current live version and suite with three trials per side; compare-and-set pointer flip; append-only history; rollback undoes the last promotion |
 | F11 | Metrics | S | Per-version runs, success rate, p50/p95, tokens, cost (unknown stays unknown), computed on read over a window. Later: rollups |
 
 ## Platform
@@ -31,7 +31,7 @@ _Updated 2026-12-13 (Phase C scoring and regression suite implemented locally)._
 | Area | Level | Where it stands |
 | --- | --- | --- |
 | Auth (Google, GitHub, email + password, demo) | R | Better Auth, enumeration-safe, rate-limited, verified-email linking. Tested in the browser locally |
-| API tests | N | 121 pytest tests against real Postgres (schema constraints and status transitions, every failure path above, crash and resume, project isolation, demo caps) |
+| API tests | N | 128 pytest tests against real Postgres (schema constraints and status transitions, every failure path above, crash and resume, project isolation, demo caps) |
 | Types and lint | N | ruff + pyright (app, tests and benchmarks, 0 errors) |
 | App UI | N | shadcn/ui shell and pages (see `../APP-UI-GUIDE.md` in the workspace) |
 | CI | N | `.github/workflows/ci.yml`: API lint, format, types, tests on Postgres 17; web lint, types, tests, build; both images build. Passed at b15d576, before the Phase A closeout |
@@ -40,10 +40,10 @@ _Updated 2026-12-13 (Phase C scoring and regression suite implemented locally)._
 
 ## Known gaps, worst first
 
-1. The gate is mean-vs-mean on one trial: one flaky case can pass or fail it. Day 6: trials and
-   "no reliably passing case now reliably fails".
+1. Approval is automatic and the only real tool is local runbook search. Conduit integration,
+   human approval and a governed high-risk tool are still pending.
 2. Streaming was verified through the standalone web server and API locally. Cloud Run
-   streaming and real provider timing remain unverified. Apply migrations through 006.
+   streaming and real provider timing remain unverified. Apply migrations through 007 before starting the new workers.
 3. Durability hasn't been exercised on the deployed service yet (the `kill -9` test ran locally).
    A run queued while every Cloud Run instance is scaled to zero waits for the next request.
 4. A low-risk tool interrupted mid-call runs again on resume (at-least-once). Only high-risk tools

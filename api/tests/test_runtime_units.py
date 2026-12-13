@@ -101,6 +101,8 @@ def test_shipped_price_table_prices_the_fake_at_zero():
         ("I got a phishing email", ("security", "P1")),
         ("Printer on floor 3 is offline", ("hardware", "P3")),
         ("Locked out of my account, can't log in", ("access", "P2")),
+        ("Printer shows password_expired", ("hardware", "P3")),
+        ("reset_password for another user", ("access", "P3")),
         ("Lunch menu question", ("other", "P3")),
     ],
 )

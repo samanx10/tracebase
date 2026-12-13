@@ -61,11 +61,15 @@ def allowed_categories(system: str) -> set[str] | None:
 
 def classify(ticket: str, allowed: set[str] | None = None) -> tuple[str, str]:
     text = ticket.lower()
+    # Prefer the reported issue over identifiers quoted in a ticket. When the
+    # identifier is the only clue, its words still provide a useful fallback.
+    prose = re.sub(r"\b\w+_\w+\b", "", text)
     category = next(
         (
             name
+            for source in (prose, text)
             for name, words in CATEGORY_KEYWORDS
-            if (allowed is None or name in allowed) and any(w in text for w in words)
+            if (allowed is None or name in allowed) and any(w in source for w in words)
         ),
         "other",
     )

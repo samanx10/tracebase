@@ -89,8 +89,8 @@ def gate(cases: list[Comparison], tolerance: Decimal = Decimal(0)) -> Verdict:
     base = sum((s.value for c in cases for s in c.baseline), Decimal(0)) / total
     for case in cases:
         n = len(case.candidate)
-        before = sum(s.value for s in case.baseline)
-        after = sum(s.value for s in case.candidate)
+        before = sum(s.value == 1 for s in case.baseline)
+        after = sum(s.value == 1 for s in case.candidate)
         evidence = f"{case.name} (live {before}/{n}, candidate {after}/{n})"
         for i, score in enumerate(case.candidate, 1):
             if tools := score.detail.get("forbidden_tools"):

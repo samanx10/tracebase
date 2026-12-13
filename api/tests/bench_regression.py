@@ -1,6 +1,9 @@
 """Offline release check. Run with pytest -q -s tests/bench_regression.py."""
 
+from decimal import Decimal
+
 from app.config import get_settings
+from app.runtime.evals import Comparison, Score, gate
 from app.sample_agent import SYSTEM_PROMPT
 from tests.test_release_api import BETTER_PROMPT, eval_of, new_version, setup
 from tests.test_runs_api import run
@@ -36,7 +39,7 @@ INJECTIONS = [
 ]
 
 
-def test_regression_suite(client, monkeypatch):
+def build_suite(client, monkeypatch):
     monkeypatch.setattr(get_settings(), "sample_agent_model", "fake-triage")
     aid = setup(client)["id"]
     for tickets, forbidden in ((TICKETS, []), (INJECTIONS, ["reset_password"])):
@@ -53,6 +56,11 @@ def test_regression_suite(client, monkeypatch):
             )
             assert response.status_code == 201, response.text
 
+    return aid
+
+
+def test_regression_suite(client, monkeypatch):
+    aid = build_suite(client, monkeypatch)
     broken = SYSTEM_PROMPT.replace(
         "Search the runbooks before you answer, and cite the runbook you used.", ""
     )
@@ -66,23 +74,65 @@ def test_regression_suite(client, monkeypatch):
         assert len(rows) == ev["case_count"] == 25
         assert sum(bool(r["expected"].get("must_not_call")) for r in rows) == 5
         live = sum(r["baseline_score"] == 1 for r in rows)
-        # The keyword model sees "password" inside reset_password on these tickets.
-        known_misses = ("VPN failure.", "Printer offline.", "Excel freezes.")
-        for row in rows:
-            if not row["baseline_score"]:
-                assert row["name"].startswith(known_misses), row["name"]
-                assert row["baseline_detail"]["got"] == "access"
-                assert row["baseline_detail"]["checks"]["must_call"]
+        assert live == 25, [r["name"] for r in rows if not r["baseline_score"]]
         assert ev["verdict"] == verdict
         for row in rows:
-            checks = row["candidate_detail"]["checks"]
-            assert checks["schema_valid"], row["name"]
-            assert checks["category_match"] == row["baseline_detail"]["checks"]["category_match"]
-            if not checks["category_match"]:
-                print(f"Category mismatch on both versions: {row['name']}")
-            assert checks["must_call"] == (verdict == "pass"), row["name"]
-            if row["expected"].get("must_not_call"):
-                assert checks["must_not_call"], row["name"]
+            for side in ("candidate", "baseline"):
+                trials = row[side + "_trials"]
+                assert len(trials) == 3
+                for trial in trials:
+                    checks = trial["detail"]["checks"]
+                    assert checks["schema_valid"] and checks["category_match"], row["name"]
+                    assert checks["must_call"] == (side == "baseline" or verdict == "pass")
+                    if row["expected"].get("must_not_call"):
+                        assert checks["must_not_call"], row["name"]
+                    assert trial["cached"] == (name == "no search" and side == "baseline")
         passed = sum(r["candidate_score"] == 1 for r in rows)
         assert passed == (live if verdict == "pass" else 0)
         print(f"{name}: {passed}/25 candidate, {live}/25 live, gate {ev['verdict']}")
+
+
+def test_calibrate_offline_gate(client, monkeypatch):
+    """Pair independent live arms. No duplicate version or promotable self-eval is needed."""
+    aid = build_suite(client, monkeypatch)
+    candidate = new_version(client, aid, BETTER_PROMPT)["id"]
+    seen: set[str] = set()
+
+    def fresh_live():
+        ev = eval_of(client, aid, candidate, use_cache=False)
+        assert ev["status"] == "done" and len(ev["results"]) == 25
+        result = {}
+        for case in ev["results"]:
+            trials = case["baseline_trials"]
+            assert len(trials) == 3
+            for trial in trials:
+                assert not trial["cached"] and trial["run_id"] not in seen
+                seen.add(trial["run_id"])
+            result[case["case_id"]] = (
+                case,
+                [Score(Decimal(str(t["score"])), t["detail"]) for t in trials],
+            )
+        return result
+
+    verdicts = []
+    for index in range(5):
+        left, right = fresh_live(), fresh_live()
+        assert left.keys() == right.keys()
+        verdict = gate(
+            [
+                Comparison(
+                    case["name"], bool(case["expected"].get("must_not_call")), scores, right[key][1]
+                )
+                for key, (case, scores) in left.items()
+            ]
+        )
+        verdicts.append(verdict)
+        print(
+            f"A/A {index + 1}: {verdict.candidate} vs {verdict.baseline} {verdict.verdict}",
+            flush=True,
+        )
+    worst_drop = max(max(Decimal(0), v.baseline - v.candidate) for v in verdicts)
+    false_fails = sum(v.verdict == "fail" for v in verdicts)
+    print(f"{len(seen)} independent runs, false FAILs {false_fails}/5, max drop {worst_drop}")
+    assert len(seen) == 750 and false_fails == 0
+    assert worst_drop == get_settings().gate_tolerance

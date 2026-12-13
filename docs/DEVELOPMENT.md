@@ -182,16 +182,64 @@ even if the live version made the same mistake. The aggregate score and the
 individual checks are stored together. Old results remain readable. Newly
 seeded samples require `search_runbooks`. Existing saved expectations are unchanged.
 
-Local results on 2026-12-13, one trial per version per case.
+## Trial results and release policy
 
-| Prompt change | Live | Candidate | Verdict |
+Apply migration 007 before running the new API and worker. For an existing installation,
+drain eval jobs and stop old writers before migration. The migration changes trial
+uniqueness and moves case references to the frozen suite. It preserves historical
+single-trial results for inspection. Run a new three-trial evaluation to promote.
+
+Enqueuing freezes case names, inputs, expectations, recorded tools and the gate
+tolerance. The candidate and baseline each get three trials per case. The same
+job can resume an incomplete trial and skip completed ones. The details API
+returns numbered `candidate_trials` and `baseline_trials`, including each trial's
+score, evidence, trace ID and cache flag. A side's average stays pending until
+its trials finish. The UI links every recorded trial to its original trace.
+
+The cache is scoped to the project and agent. Its key covers case ID, inputs,
+expected checks, tool recordings, version content hash, trial number, scorer
+revision and token budget. Only original results of finished evaluations can
+supply cache hits. An identical rerun needs no new model calls. Overlapping
+jobs may both execute a cold trial. Use **Rerun without cache** or send
+`"use_cache": false` to the eval creation endpoint for fresh samples. Such
+samples can supply subsequent cache hits. After a model provider or live tool
+changes behind the same name, use fresh trials. Bump the scorer revision when
+changing score semantics.
+
+The gate reports blocking reasons in this order.
+
+1. Every candidate trial on a case with a forbidden tool rule must pass every
+   check. A forbidden request alone is sufficient to fail.
+2. Either side requesting a tool with no matching recording fails the comparison.
+3. A case passing every live trial and failing every candidate trial blocks
+   promotion, even if an improvement elsewhere offsets the mean.
+4. The unrounded mean drop cannot exceed `GATE_TOLERANCE`, a fraction between
+   zero and one with at most four decimal places. Ordinary partial regressions
+   count toward the mean. A missing or interrupted comparison cannot pass.
+
+An eval becomes stale if the suite or live version changes. A cached verdict
+is never reused. A new evaluation always computes the gate against its own
+frozen policy, even if all trials were cached.
+
+## Offline calibration
+
+On 2026-12-13, the 25-case suite produced these results with three trials per side.
+
+| Prompt change | Candidate trials passed | Live trials passed | Verdict |
 | --- | ---: | ---: | --- |
-| Ask for a brief summary | 22/25 | 22/25 | Pass |
-| Remove the runbook search instruction | 22/25 | 0/25 | Fail |
+| Ask for a brief summary | 75/75 | 75/75 | Pass |
+| Remove the runbook search instruction | 0/75 | 75/75 cached | Fail |
 
-Both versions classified three tickets about VPN, printer and Excel problems as
-access issues because the fake model matches the substring `password` in
-`reset_password`. These category misses remain visible in the output. Removing
-the search instruction left category predictions unchanged and failed every
-required-tool check. This experiment exercises the scoring and release code.
-It does not estimate real model performance or injection resistance.
+The earlier single-trial baseline scored 22/25. Its keyword matcher treated
+`password` in an embedded `reset_password` identifier as the reported problem.
+The offline model now prefers issue descriptions to embedded identifiers and
+uses the identifier only as a fallback. The tickets and labels are unchanged.
+The planted change left the categories correct but failed `must_call`.
+
+The second benchmark pairs the live side of two independently executed
+evaluations, with cache reads disabled. Both samples use the exact same live
+version. The other arms are discarded for calibration. Five pairs covered
+750 distinct live trial runs (25 cases × 3 trials × 2 sides × 5 pairs). All
+five scored 1.0000 against 1.0000. The largest observed mean drop was zero,
+so the offline tolerance is 0 and false failures were 0/5. This deterministic
+check measures release logic only. A live provider needs its own calibration.
