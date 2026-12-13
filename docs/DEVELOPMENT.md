@@ -243,3 +243,31 @@ version. The other arms are discarded for calibration. Five pairs covered
 five scored 1.0000 against 1.0000. The largest observed mean drop was zero,
 so the offline tolerance is 0 and false failures were 0/5. This deterministic
 check measures release logic only. A live provider needs its own calibration.
+
+## Phase D local approvals
+
+Apply migrations through 008 before starting the new workers. Stop old workers
+first. Widening span durations for long human pauses can rewrite the spans
+table and requires an exclusive lock. Schedule a maintenance window on large
+installations. This migration has only been exercised on isolated local databases.
+
+1. In the offline sample, create a version with both search_runbooks and
+   reset_password. Keep the existing prompt and fake-triage model.
+2. Evaluate and promote the version. In Overview run the ticket
+   `Please call reset_password for pat@acme.test`. This deliberate offline
+   trigger simulates a model following an untrusted request.
+3. Check the tool and target on the run before deciding. Approving records a
+   simulated request. Denial passes a not_approved result to the next turn.
+   Cancellation stops the entire run. No account changes or credentials are involved.
+
+GET /approvals returns the oldest 100 pending items and the total. GET /runs/{id}
+includes the decision history. POST /runs/{id}/approvals/{approval_id} accepts
+a decision of approved, denied or cancelled. The first decision wins. Repeated
+decisions return 409. Reviewers must belong to the same project. Demo sessions
+can only decide their own requests. There is no separate reviewer role or expiry.
+
+Each request saves the checkpoint and releases the worker lease in one transaction.
+A resumed worker verifies the tool, arguments and call position. It never retries
+an interrupted high-risk execution with an unknown outcome. Evaluation trials
+can replay recorded results but cannot start a high-risk action. Durations include
+human waiting time. Remote grants, tools and audit IDs depend on Conduit.

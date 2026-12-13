@@ -155,7 +155,7 @@ async def save_case(
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Run not found for this agent")
         if run["eval_id"] is not None:
             raise _conflict("This run was made by an eval; save the original run instead.")
-        if run["status"] in ("queued", "running"):
+        if run["status"] in ("queued", "running", "waiting_approval"):
             raise _conflict("Wait for the run to finish before saving a case.")
         if body.must_call:
             cur = await conn.execute(

@@ -247,7 +247,7 @@ def test_metrics_report_unknown_cost(client):
     assert row["cost_usd"] is None
 
 
-# ---------------------------------------------------------------- approval stub and units
+# ---------------------------------------------------------------- approval and units
 
 
 def test_tool_spans_record_the_approval_decision(client):

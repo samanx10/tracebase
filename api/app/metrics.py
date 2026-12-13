@@ -17,6 +17,8 @@ METRICS_SQL = """
 SELECT a.id AS agent_id, a.name AS agent_name, v.id AS version_id, v.number AS version,
        v.model, (a.live_version_id = v.id) AS is_live,
        count(*) AS runs,
+       sum(r.input_tokens + r.output_tokens) AS total_tokens,
+       count(*) FILTER (WHERE r.status = 'waiting_approval') AS waiting,
        count(*) FILTER (WHERE r.status = 'succeeded') AS succeeded,
        count(*) FILTER (WHERE r.status = 'failed') AS failed,
        -- Latency only over finished runs; in-flight ones have no end yet.

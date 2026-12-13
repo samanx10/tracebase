@@ -108,7 +108,7 @@ class SpanWriter:
             await conn.execute(
                 "UPDATE spans s SET status = %s, ended_at = t.now,"
                 " duration_ms = greatest(0, round(extract(epoch FROM t.now - s.started_at)"
-                "  * 1000))::int,"
+                "  * 1000))::bigint,"
                 " output = %s, attrs = s.attrs || %s, input_tokens = %s, output_tokens = %s,"
                 " cost_usd = %s"
                 " FROM (SELECT clock_timestamp() AS now) t WHERE s.id = %s AND s.run_id = %s",
@@ -130,7 +130,7 @@ class SpanWriter:
             cur = await conn.execute(
                 "UPDATE spans s SET status = 'error', ended_at = t.now,"
                 " duration_ms = greatest(0, round(extract(epoch FROM t.now - s.started_at)"
-                "  * 1000))::int,"
+                "  * 1000))::bigint,"
                 ' attrs = s.attrs || \'{"error": "worker_lost"}\'::jsonb'
                 " FROM (SELECT clock_timestamp() AS now) t"
                 " WHERE s.run_id = %s AND s.status = 'running' AND s.id IS DISTINCT FROM %s",

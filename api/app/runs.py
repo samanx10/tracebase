@@ -1,8 +1,9 @@
 """Reading runs and their traces. Scoped to the caller's project."""
 
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, HTTPException, Path, Query, status
+from pydantic import BaseModel
 
 from app.deps import CurrentScope, Pool
 
@@ -11,14 +12,14 @@ router = APIRouter(tags=["runs"])
 RunId = Annotated[str, Path(pattern=r"^run_[0-9a-f]{12}$")]
 
 RUN_SELECT = """
-SELECT r.id, r.status, r.agent_id, a.name AS agent_name, a.slug AS agent_slug,
+SELECT r.created_by, r.id, r.status, r.agent_id, a.name AS agent_name, a.slug AS agent_slug,
        r.version_id, r.eval_id, v.number AS version, v.model,
        r.input, r.output, r.error_code, r.error_message,
        r.input_tokens, r.output_tokens,
        -- JSON number for clients; the column keeps exact numeric(12,6).
        r.cost_usd::float8 AS cost_usd,
        r.created_at, r.started_at, r.finished_at,
-       (EXTRACT(EPOCH FROM (r.finished_at - r.started_at)) * 1000)::int AS duration_ms
+       (EXTRACT(EPOCH FROM (r.finished_at - r.started_at)) * 1000)::bigint AS duration_ms
 FROM runs r
 JOIN agents a ON a.id = r.agent_id
 JOIN agent_versions v ON v.id = r.version_id
@@ -41,7 +42,10 @@ async def list_runs(
         cur = await conn.execute(
             f"{RUN_SELECT} WHERE {where} ORDER BY r.created_at DESC LIMIT %s", [*params, limit]
         )
-        return {"runs": await cur.fetchall()}
+        rows = await cur.fetchall()
+        for row in rows:
+            del row["created_by"]
+        return {"runs": rows}
 
 
 @router.get("/runs/{run_id}")
@@ -61,9 +65,90 @@ async def get_run(run_id: RunId, scope: CurrentScope, pool: Pool) -> dict[str, A
             (run_id,),
         )
         spans = await cur.fetchall()
+        cur = await conn.execute(
+            "SELECT id,step,call_index,tool,args,requested_at,decision,decided_at,decided_by"
+            " FROM approvals WHERE run_id=%s ORDER BY step,call_index",
+            (run_id,),
+        )
+        run["approvals"] = await cur.fetchall()
+        run["can_review"] = not scope.is_demo or run["created_by"] == scope.user
+        del run["created_by"]
 
     # Offset of each span from the run's first span: the x-position on a waterfall.
     origin = spans[0]["started_at"] if spans else None
     for span in spans:
         span["offset_ms"] = round((span["started_at"] - origin).total_seconds() * 1000)
     return {**run, "spans": spans}
+
+
+class Review(BaseModel):
+    decision: Literal["approved", "denied", "cancelled"]
+
+
+@router.get("/approvals")
+async def pending_approvals(scope: CurrentScope, pool: Pool) -> dict[str, Any]:
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            """SELECT count(*) OVER () AS total,p.id,p.run_id,p.tool,p.args,p.requested_at,
+                      a.name AS agent_name
+               FROM approvals p JOIN runs r ON r.id=p.run_id JOIN agents a ON a.id=r.agent_id
+               WHERE r.project_id=%s AND p.decision='pending' AND (NOT %s OR r.created_by=%s)
+               ORDER BY p.requested_at,p.id LIMIT 100""",
+            (scope.project, scope.is_demo, scope.user),
+        )
+        rows = await cur.fetchall()
+        total = rows[0]["total"] if rows else 0
+        for row in rows:
+            del row["total"]
+        return {"approvals": rows, "total": total}
+
+
+@router.post("/runs/{run_id}/approvals/{approval_id}")
+async def decide_approval(
+    run_id: RunId,
+    approval_id: Annotated[str, Path(pattern=r"^apr_[0-9a-f]{12}$")],
+    body: Review,
+    scope: CurrentScope,
+    pool: Pool,
+) -> dict[str, str]:
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            """SELECT p.decision FROM approvals p JOIN runs r ON r.id=p.run_id
+               WHERE p.id=%s AND r.id=%s AND r.project_id=%s AND (NOT %s OR r.created_by=%s)
+               FOR UPDATE OF p""",
+            (approval_id, run_id, scope.project, scope.is_demo, scope.user),
+        )
+        row = await cur.fetchone()
+        if not row:
+            raise HTTPException(404, "Approval not found")
+        if row["decision"] != "pending":
+            raise HTTPException(409, "This request has already been reviewed.")
+        await conn.execute(
+            "UPDATE approvals SET decision=%s,decided_at=now(),decided_by=%s WHERE id=%s",
+            (body.decision, scope.user, approval_id),
+        )
+        cancel = body.decision == "cancelled"
+        cur = await conn.execute(
+            "UPDATE jobs SET status=%s,run_after=now(),finished_at=CASE WHEN %s THEN now() END"
+            " WHERE run_id=%s AND status='waiting_approval'",
+            ("done" if cancel else "queued", cancel, run_id),
+        )
+        if cur.rowcount != 1:
+            raise HTTPException(409, "The job is no longer waiting.")
+        if cancel:
+            await conn.execute(
+                """UPDATE spans SET status='error',ended_at=now(),
+                   duration_ms=greatest(0,extract(epoch FROM now()-started_at)*1000)::bigint,
+                   attrs=attrs || '{"error":"cancelled"}'::jsonb
+                   WHERE run_id=%s AND status='running'""",
+                (run_id,),
+            )
+        state = "cancelled" if cancel else "queued"
+        cur = await conn.execute(
+            "UPDATE runs SET status=%s,finished_at=CASE WHEN %s THEN now() END"
+            " WHERE id=%s AND status='waiting_approval'",
+            (state, cancel, run_id),
+        )
+        if cur.rowcount != 1:
+            raise HTTPException(409, "The run is no longer waiting.")
+        return {"status": state}

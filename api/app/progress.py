@@ -74,7 +74,7 @@ async def stream(
                 changed.clear()
                 # Subscribe before the snapshot so updates cannot fall in the gap.
                 state = await read()
-                done = not state or state["status"] not in ("queued", "running")
+                done = not state or state["status"] not in ("queued", "running", "waiting_approval")
                 if done or state != previous:
                     name = "done" if done else "progress"
                     yield f"event: {name}\ndata: {json.dumps(state)}\n\n"

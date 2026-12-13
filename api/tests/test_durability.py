@@ -145,6 +145,12 @@ def test_a_crashed_run_resumes_and_finished_tools_are_not_rerun(
     use(client, model)
     run_id = start(client, make_agent(client, ["flaky", "steady"]))
 
+    if risk == "high":
+        assert drain(client) == 1
+        pending = client.get(f"/runs/{run_id}").json()["approvals"][0]
+        assert client.post(
+            f"/runs/{run_id}/approvals/{pending['id']}", json={"decision": "approved"}
+        ).is_success
     assert crashes(client)
     executions = sql(
         client,
@@ -173,7 +179,7 @@ def test_a_crashed_run_resumes_and_finished_tools_are_not_rerun(
     lost = [s for s in spans if s["attrs"].get("error") == "worker_lost"]
     assert [s["name"] for s in lost] == ["tool.flaky"]
     replayed = [s for s in spans if s["attrs"].get("replayed")]
-    assert [s["name"] for s in replayed] == ["tool.steady"]
+    assert [s["name"] for s in replayed] == ([] if risk == "high" else ["tool.steady"])
     resumed_flaky = [s for s in spans if s["attrs"].get("outcome_unknown")]
     assert len(resumed_flaky) == 1
     if risk == "high":

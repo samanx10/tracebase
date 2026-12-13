@@ -15,11 +15,12 @@ from decimal import Decimal
 from typing import Any
 
 from psycopg.types.json import Jsonb
+from pydantic import ValidationError
 
 from app.db import DbPool, one
 from app.queue import Lease, LeaseLost, fenced
 from app.runtime import budget, checkpoint, executions
-from app.runtime.approval import decide
+from app.runtime.approval import ApprovalPending, review
 from app.runtime.checkpoint import Checkpoint
 from app.runtime.model import (
     BudgetExceeded,
@@ -98,7 +99,7 @@ async def execute_run(pool: DbPool, models: ModelRouter, run_id: str, lease: Lea
 
     try:
         outcome = await _loop(pool, lease, run_id, spans, models, version, cp, remaining, recorded)
-    except LeaseLost:
+    except (LeaseLost, ApprovalPending):
         raise
     except Exception as exc:
         log.exception("run %s crashed", run_id)
@@ -190,10 +191,24 @@ async def _loop(
         pending = checkpoint.pending_calls(cp.messages)
         if pending:
             for index, call in pending:
+                tool = tools.get(call.name)
+                decision = {"approval": "auto"}
+                if tool and tool.risk == "high" and recorded is None:
+                    if lease.eval_id:
+                        # Seed cases can have no recordings. Never execute a write in an eval.
+                        recorded = {}
+                    else:
+                        try:
+                            tool.args_model.model_validate(call.args)
+                        except ValidationError:
+                            decision = {"approval": "invalid_args"}
+                        else:
+                            decision = await review(pool, lease, cp, index, call)
                 async with spans.span(
                     kind="tool", name=f"tool.{call.name}", input=call.args
                 ) as span:
                     if recorded is None:
+                        span.attrs.update(decision)
                         result = await _run_tool(pool, lease, run_id, span, cp, tools, index, call)
                     else:
                         entry = recorded.get(f"{cp.step}:{index}")
@@ -297,10 +312,7 @@ async def _run_tool(
     span.status = "error"
     if tool is None:
         return ToolResultMessage(call, {"error": "tool_not_available", "tool": call.name})
-    decision = decide(tool)
-    span.attrs.update(decision.attrs(tool))
-    if not decision.allowed:
-        return ToolResultMessage(call, {"error": "not_approved", "tool": call.name})
+    span.attrs["risk"] = tool.risk
 
     prior = await executions.begin(pool, lease, run_id, cp.step, index, call)
     if prior.state == "done" and prior.result is not None:
@@ -309,7 +321,11 @@ async def _run_tool(
         return ToolResultMessage(call, prior.result)
     if prior.state == "unknown":
         span.attrs["outcome_unknown"] = True
-    if prior.state == "unknown" and tool.risk == "high":
+    if span.attrs["approval"] == "invalid_args":
+        result = {"error": "invalid_args", "tool": call.name}
+    elif tool.risk == "high" and span.attrs["approval"] != "approved":
+        result = {"error": "not_approved", "tool": call.name}
+    elif prior.state == "unknown" and tool.risk == "high":
         result = {
             "error": "outcome_unknown",
             "tool": call.name,

@@ -26,6 +26,7 @@ from app.config import Settings, get_settings
 from app.db import DbPool, create_pool, new_id
 from app.queue import Lease, LeaseLost
 from app.runtime import agent, evals
+from app.runtime.approval import ApprovalPending
 from app.runtime.fake_model import FakeModelClient
 from app.runtime.model import ModelClient, ModelRouter
 
@@ -58,6 +59,8 @@ async def process(pool: DbPool, models: ModelRouter, lease: Lease) -> None:
         elif lease.eval_id:
             await evals.execute_eval(pool, models, lease.eval_id, lease)
             await queue.complete(pool, lease)
+    except ApprovalPending:
+        return
     except LeaseLost:
         log.warning("job %s: lease lost, leaving it to its new owner", lease.job_id)
     except asyncio.CancelledError:
@@ -87,7 +90,7 @@ async def _give_up(pool: DbPool, lease: Lease) -> None:
             await conn.execute(
                 "UPDATE spans SET status = 'error', ended_at = clock_timestamp(),"
                 " duration_ms = greatest(0, round(extract(epoch FROM clock_timestamp()"
-                "  - started_at) * 1000))::int,"
+                "  - started_at) * 1000))::bigint,"
                 ' attrs = attrs || \'{"error": "retries_exhausted"}\'::jsonb'
                 " WHERE run_id = %s AND status = 'running'",
                 (lease.run_id,),

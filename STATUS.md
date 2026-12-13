@@ -8,7 +8,7 @@ landing-page claims only use steps at **R** or above.
 **N** naive: a real implementation with known gaps. **R** real: production-shaped, tested on its
 failure paths. **H** hardened: measured, load- and failure-tested.
 
-_Updated 2026-12-13 (Phase C evaluation and release gate implemented locally)._
+_Updated 2026-12-13 (Phase D local approval flow implemented)._
 
 ## Release loop (F1–F11)
 
@@ -18,7 +18,7 @@ _Updated 2026-12-13 (Phase C evaluation and release gate implemented locally)._
 | F2 | Durable run | R | Postgres job queue (ADR-002): enqueued with the run in one transaction, `SKIP LOCKED` claims, leases with heartbeat, fencing tokens, retries with backoff, give-up after 3 attempts, graceful shutdown hands jobs back. Checkpoint per model turn; tool calls recorded by `(run, step, call)` so finished ones replay instead of re-running; high-risk tools with an unknown outcome are not retried. Status machines enforced by a trigger. Evals resume without re-running scored cases. Tested by crashing at exact points (10 tests) and by `kill -9` on a real worker process: killed after the tool finished, a second worker resumed and the tool ran once. Not yet run against the deployed service |
 | F3 | Model and tool calls | N | Provider-neutral `ModelClient`; offline `fake-triage` and Gemini on Vertex. Structured `TriageResult`, one output retry, per-run token budget across attempts, `max_steps`, bad tool args sent back to the model, ungranted tools refused |
 | F4 | Trace view | N | Model and tool spans inherit parents through contextvars. Tested nested parallel branches, exception cleanup, recovery and stale-worker rejection. Live waterfall via SSE with polling fallback, per-model usage and cost, and time to first visible output on streamed turns. [Local measurements](docs/DEVELOPMENT.md#tracing-overhead) |
-| F5 | Approval pause | S | `risk` on every tool; policy auto-approves and records `approval: auto` on the span. Day 6: high-risk calls pause the run |
+| F5 | Approval pause | N | High-risk requests park the checkpoint and job until approval, denial or cancellation. Local reset simulation only. Review history and exact arguments recorded. Low-risk tools still run automatically |
 | F6 | Save as case | N | Finished runs snapshot completed tool calls and the expected category. Both sides replay matching calls. Unrecorded calls block promotion. Seeded cases still use live tools |
 | F7 | New version | N | Edit prompt, model, tools, steps; identical content refused; numbered under a row lock |
 | F8 | Evals | N | Category and schema checks plus optional required and forbidden tools. Per-check evidence stored. [Offline regression suite](docs/DEVELOPMENT.md#regression-suite) covers 25 cases. Frozen suites and three resumable trials per side. Matching results reuse the original trace. Fresh reruns can bypass the cache |
@@ -31,7 +31,7 @@ _Updated 2026-12-13 (Phase C evaluation and release gate implemented locally)._
 | Area | Level | Where it stands |
 | --- | --- | --- |
 | Auth (Google, GitHub, email + password, demo) | R | Better Auth, enumeration-safe, rate-limited, verified-email linking. Tested in the browser locally |
-| API tests | N | 128 pytest tests against real Postgres (schema constraints and status transitions, every failure path above, crash and resume, project isolation, demo caps) |
+| API tests | N | 135 pytest tests against real Postgres (schema constraints and status transitions, every failure path above, crash and resume, project isolation, demo caps) |
 | Types and lint | N | ruff + pyright (app, tests and benchmarks, 0 errors) |
 | App UI | N | shadcn/ui shell and pages (see `../APP-UI-GUIDE.md` in the workspace) |
 | CI | N | `.github/workflows/ci.yml`: API lint, format, types, tests on Postgres 17; web lint, types, tests, build; both images build. Passed at b15d576, before the Phase A closeout |
@@ -40,14 +40,14 @@ _Updated 2026-12-13 (Phase C evaluation and release gate implemented locally)._
 
 ## Known gaps, worst first
 
-1. Approval is automatic and the only real tool is local runbook search. Conduit integration,
-   human approval and a governed high-risk tool are still pending.
+1. Conduit integration, remote tool grants and audit correlation are pending. The local
+   reset simulation never modifies accounts.
 2. Streaming was verified through the standalone web server and API locally. Cloud Run
-   streaming and real provider timing remain unverified. Apply migrations through 007 before starting the new workers.
+   streaming and real provider timing remain unverified. Apply migrations through 008 before starting the new workers.
 3. Durability hasn't been exercised on the deployed service yet (the `kill -9` test ran locally).
    A run queued while every Cloud Run instance is scaled to zero waits for the next request.
 4. A low-risk tool interrupted mid-call runs again on resume (at-least-once). Only high-risk tools
-   are at-most-once, and none exists yet (Day 6 adds `reset_password`).
+   are at-most-once. Unknown outcomes require manual verification.
 5. Real Vertex first-answer validity and pricing checks pending. The offline benchmark
    exercises the parser only. Daily anonymous spend reservations use local model prices,
    keep uncertain charges until UTC midnight and require migration 004.

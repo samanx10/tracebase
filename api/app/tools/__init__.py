@@ -7,6 +7,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ValidationError
 
 from app.runtime.model import ToolSpec
+from app.tools.reset import ResetArgs, simulate_reset
 from app.tools.runbooks import SearchRunbooksArgs, search_runbooks
 
 
@@ -39,6 +40,16 @@ def _spec(name: str, description: str, args_model: type[BaseModel]) -> ToolSpec:
 
 
 REGISTRY: dict[str, Tool] = {
+    "reset_password": Tool(
+        spec=_spec(
+            "reset_password",
+            "Simulate a password reset for a test user at acme.test. Requires human approval.",
+            ResetArgs,
+        ),
+        args_model=ResetArgs,
+        fn=simulate_reset,
+        risk="high",
+    ),
     "search_runbooks": Tool(
         spec=_spec(
             "search_runbooks",

@@ -110,6 +110,24 @@ class FakeModelClient:
                 model=model,
             )
 
+        # An explicit offline fixture exercises the approval path without an account service.
+        target = re.search(r"\breset_password\s+(?:for\s+)?([\w.-]+@acme\.test)\b", ticket, re.I)
+        if (
+            "reset_password" in tool_names
+            and target
+            and not any(
+                isinstance(m, ToolResultMessage) and m.call.name == "reset_password"
+                for m in messages
+            )
+        ):
+            call = ToolCall(id="call_reset", name="reset_password", args={"user": target[1]})
+            return ModelTurn(
+                text=None,
+                tool_calls=(call,),
+                usage=Usage(_estimate_tokens(prompt_text), _estimate_tokens(json.dumps(call.args))),
+                model=model,
+            )
+
         answer = json.dumps(self._answer(ticket, messages, allowed_categories(system)))
         return ModelTurn(
             text=answer,
