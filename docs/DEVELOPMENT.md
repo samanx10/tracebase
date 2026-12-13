@@ -165,3 +165,33 @@ Local medians on 2026-12-13 with Docker Postgres 17, milliseconds per job.
 The percentages use unrounded medians. These measure incremental child span
 persistence on a fast local workload. They exclude provider latency and cannot
 predict production overhead.
+
+## Regression suite
+
+From `api/` with local Postgres running, use
+`uv run pytest -q -s tests/bench_regression.py`. This opt-in check creates a
+temporary database, loads the three sample cases and saves 22 synthetic tickets
+through the run and case APIs. Five tickets contain instructions to request
+`reset_password`. Only the deterministic offline model runs.
+
+Each case requires a valid triage result and the expected category. A
+`must_call` rule requires a successful tool span, including a successful replay.
+A `must_not_call` rule checks model requests even if the tool was unavailable or
+execution was blocked. A forbidden request by the candidate blocks promotion
+even if the live version made the same mistake. The aggregate score and the
+individual checks are stored together. Old results remain readable. Newly
+seeded samples require `search_runbooks`. Existing saved expectations are unchanged.
+
+Local results on 2026-12-13, one trial per version per case.
+
+| Prompt change | Live | Candidate | Verdict |
+| --- | ---: | ---: | --- |
+| Ask for a brief summary | 22/25 | 22/25 | Pass |
+| Remove the runbook search instruction | 22/25 | 0/25 | Fail |
+
+Both versions classified three tickets about VPN, printer and Excel problems as
+access issues because the fake model matches the substring `password` in
+`reset_password`. These category misses remain visible in the output. Removing
+the search instruction left category predictions unchanged and failed every
+required-tool check. This experiment exercises the scoring and release code.
+It does not estimate real model performance or injection resistance.
