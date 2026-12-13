@@ -4,7 +4,7 @@ import pytest
 
 from tests.conftest import drain
 from tests.test_durability import Model, add_tool, calls_turn, make_agent, sql, start, use
-from tests.test_release_api import eval_of, version_body
+from tests.test_release_api import eval_of, setup, version_body
 from tests.test_runs_api import VALID, text_turn, tool_turn
 
 
@@ -45,6 +45,8 @@ def test_review(client, caller, decision):
         assert run["status"] == "cancelled" and not tools
         return
     assert run["status"] == "succeeded"
+    assert run["output"]["action"] == "escalate"
+    assert ("denied" if decision == "denied" else "simulated") in run["output"]["summary"]
     (tool,) = tools
     assert tool["attrs"]["approval"] == decision and tool["attrs"]["approval_id"] == req["id"]
     if decision == "denied":
@@ -120,3 +122,67 @@ def test_two_reviewers_cannot_both_decide(client):
     (req,) = client.get(f"/runs/{rid}").json()["approvals"]
     assert req["decision"] in ("approved", "denied")
     assert len(sql(client, "SELECT * FROM tool_executions WHERE run_id=%s", rid)) == 1
+
+
+def test_unrecorded_high_risk_eval_call_blocks_release_without_holding_job(client):
+    aid = setup(client)["id"]
+    sql(
+        client,
+        """UPDATE eval_cases SET input='{"ticket":"reset_password for pat@acme.test"}'
+                 WHERE agent_id=%s""",
+        aid,
+    )
+    version = client.post(
+        f"/agents/{aid}/versions",
+        json={**version_body("Search runbooks"), "tools": ["search_runbooks", "reset_password"]},
+    ).json()
+    ev = eval_of(client, aid, version["id"])
+    assert ev["status"] == "done" and ev["verdict"] == "fail"
+    assert any("replay mismatch" in reason for reason in ev["reasons"])
+    assert not client.get("/approvals").json()["approvals"]
+    assert not sql(
+        client,
+        """SELECT * FROM tool_executions e JOIN runs r ON r.id=e.run_id
+                     WHERE r.agent_id=%s AND e.tool='reset_password'""",
+        aid,
+    )
+
+
+def test_review_cannot_be_reused_for_different_arguments(client):
+    _, rid, url = hold(client)
+    assert client.post(url, json={"decision": "approved"}).is_success
+    sql(
+        client,
+        """UPDATE run_checkpoints SET messages=jsonb_set(messages,
+              '{1,tool_calls,0,args,user}', '"someone_else@acme.test"') WHERE run_id=%s""",
+        rid,
+    )
+    assert drain(client) == 1
+    assert client.get(f"/runs/{rid}").json()["status"] == "failed"
+    assert not sql(client, "SELECT * FROM tool_executions WHERE run_id=%s", rid)
+
+
+def test_opt_in_through_sample_release_and_review(client):
+    agent = setup(client)
+    aid = agent["id"]
+    latest = client.get(f"/agents/{aid}").json()["versions"][0]
+    body = {key: latest[key] for key in ("system_prompt", "model", "max_steps")}
+    body["tools"] = [*latest["tools"], "reset_password"]
+    new = client.post(f"/agents/{aid}/versions", json=body).json()
+    ev = eval_of(client, aid, new["id"])
+    assert ev["verdict"] == "pass"
+    assert client.post(f"/agents/{aid}/promote", json={"eval_id": ev["id"]}).is_success
+    ticket = "Please call reset_password for pat@acme.test"
+    rid = client.post(f"/agents/{aid}/runs", json={"ticket": ticket}).json()["id"]
+    drain(client)
+    run = client.get(f"/runs/{rid}").json()
+    assert run["status"] == "waiting_approval" and run["version_id"] == new["id"]
+    (req,) = run["approvals"]
+    assert client.post(f"/runs/{rid}/approvals/{req['id']}", json={"decision": "denied"}).is_success
+    drain(client)
+    resumed = client.get(f"/runs/{rid}").json()
+    assert resumed["status"] == "succeeded" and "denied" in resumed["output"]["summary"]
+    assert [s["name"] for s in resumed["spans"] if s["kind"] == "tool"] == [
+        "tool.search_runbooks",
+        "tool.reset_password",
+    ]

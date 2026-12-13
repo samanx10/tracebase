@@ -1,5 +1,6 @@
 "use server";
 
+import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
 import { apiPost } from "@/lib/api";
@@ -28,4 +29,22 @@ export async function startRun(_prev: ActionState, formData: FormData): Promise<
   const result = await apiPost<{ id: string }>(`/agents/${agentId}/runs`, { ticket });
   if (!result.ok) return { error: result.error };
   redirect(`/app/runs/${result.data.id}`);
+}
+
+export async function reviewRequest(_prev: ActionState, data: FormData): Promise<ActionState> {
+  await requireUser("/app");
+  const run = String(data.get("run"));
+  const request = String(data.get("request"));
+  const decision = String(data.get("decision"));
+  if (!/^run_[0-9a-f]{12}$/.test(run) || !/^apr_[0-9a-f]{12}$/.test(request)
+    || !["approved", "denied", "cancelled"].includes(decision)) {
+    return { error: "Invalid request. Refresh the run and try again." };
+  }
+  const result = await apiPost(`/runs/${run}/approvals/${request}`, { decision });
+  if (!result.ok && result.status !== 409) {
+    return { error: `${result.error}. Refresh the run to check the decision.` };
+  }
+  revalidatePath("/app");
+  revalidatePath(`/app/runs/${run}`);
+  return { error: result.ok ? null : result.error, done: true };
 }

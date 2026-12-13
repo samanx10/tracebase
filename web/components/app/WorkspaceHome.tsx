@@ -2,50 +2,42 @@ import { ArrowUpRight, Sparkles } from "lucide-react";
 import Link from "next/link";
 
 import { loadSampleAgent } from "@/app/app/run-actions";
-import { EmptyState, PageHeader, Section, StatStrip } from "@/components/app/PageParts";
+import { EmptyState, PageHeader, StatStrip } from "@/components/app/PageParts";
 import { RunForm } from "@/components/app/RunForm";
 import { RunsTable } from "@/components/app/RunsTable";
 import { LiveStatus, Tag } from "@/components/app/StatusBadge";
 import { Button } from "@/components/ui/button";
-import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { apiGet } from "@/lib/api";
-import { formatCount, formatCost } from "@/lib/format";
+import { formatCompact, formatCost, formatCount, formatRate, formatTimestamp, plural } from "@/lib/format";
 import { product } from "@/lib/product";
 import type { VersionMetrics } from "@/lib/release";
-import type { Agent, RunSummary } from "@/lib/runs";
+import type { Agent, PendingApproval, RunSummary } from "@/lib/runs";
 import type { CurrentUser } from "@/lib/session";
 
 const SAMPLE_TICKET =
   "I can't connect to the VPN since this morning. It says authentication failed. I'm working from home and can't reach the file server.";
 
-/** Tracebase's /app page (kit contract): header, 30-day numbers, agents with a run form, recent runs. */
-export async function WorkspaceHome({ user }: { user: CurrentUser; sampleRequested: boolean }) {
-  const [agents, runs, metrics] = await Promise.all([
+type Queue = { total: number; approvals: PendingApproval[] };
+type Props = { user: CurrentUser; sampleRequested: boolean; sampleError?: boolean };
+
+export async function WorkspaceHome({ user, sampleError }: Props) {
+  const [agents, runs, metrics, queue] = await Promise.all([
     apiGet<{ agents: Agent[] }>("/agents"),
     apiGet<{ runs: RunSummary[] }>("/runs?limit=8"),
     apiGet<{ versions: VersionMetrics[] }>("/metrics?days=30"),
+    apiGet<Queue>("/approvals"),
   ]);
 
   const header = (
     <PageHeader
-      eyebrow={user.isDemo ? <Tag>Demo · resets nightly</Tag> : null}
-      title={greeting(user)}
-      tone="Every step recorded."
-      description="Run an agent on a ticket, open the trace, keep good and bad answers as cases, and ship the next version only when it passes."
+      title="Overview"
+      actions={user.isDemo ? <Tag>Demo · resets nightly</Tag> : null}
     />
   );
 
-  if (!agents.ok) {
-    return (
-      <>
-        {header}
-        <ApiDown error={agents.error} status={agents.status} />
-      </>
-    );
-  }
-
-  if (agents.data.agents.length === 0) {
+  if (agents.ok && agents.data.agents.length === 0) {
     return (
       <>
         {header}
@@ -56,6 +48,7 @@ export async function WorkspaceHome({ user }: { user: CurrentUser; sampleRequest
             <>
               {product.emptyState.description}
               {user.isDemo ? " Demo sessions can start 5 runs." : null}
+              {sampleError ? <span role="alert" className="block text-danger">Couldn&apos;t load the sample. Try again.</span> : null}
             </>
           }
           action={
@@ -74,46 +67,112 @@ export async function WorkspaceHome({ user }: { user: CurrentUser; sampleRequest
   return (
     <>
       {header}
-      {metrics.ok ? <Totals rows={metrics.data.versions} /> : null}
-
-      <Section title="Agents" description="Each runs its live version. Open one to change it, eval it and promote.">
-        <div className="flex flex-col gap-4">
-          {agents.data.agents.map((agent) => (
-            <Card key={agent.id} className="gap-5">
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2.5 text-base">
-                  {agent.name}
-                  <LiveStatus />
-                </CardTitle>
-                <CardDescription className="font-mono text-xs">
-                  v{agent.live_version} · {agent.model} · {(agent.tools ?? []).join(", ") || "no tools"} ·{" "}
-                  {formatCount(agent.run_count)} runs
-                </CardDescription>
-                <CardAction>
-                  <Button asChild variant="secondary" size="sm">
-                    <Link href={`/app/agents/${agent.id}`}>
-                      Versions and evals
-                      <ArrowUpRight />
-                    </Link>
-                  </Button>
-                </CardAction>
-              </CardHeader>
-              <CardContent>
-                <RunForm agentId={agent.id} defaultTicket={SAMPLE_TICKET} />
-              </CardContent>
+      {queue.ok ? <ApprovalQueue {...queue.data} /> : <LoadError label="pending approvals" />}
+      {metrics.ok ? <Totals rows={metrics.data.versions} /> : <LoadError label="30-day metrics" />}
+      <div className="grid gap-8 border-t border-line pt-6 xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+        <section className="min-w-0 space-y-4">
+          <h2 className="text-sm font-medium">Run an agent</h2>
+          {agents.ok ? agents.data.agents.map((agent) => (
+            <Card key={agent.id} className="gap-4 p-4 wrap-anywhere">
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-base font-medium">{agent.name}</h3>
+                  {agent.live_version !== null ? <LiveStatus /> : null}
+                </div>
+                <p className="font-mono text-xs leading-relaxed text-muted">
+                  {agent.live_version === null ? "No live version" : `v${agent.live_version} · ${agent.model}`} ·{" "}
+                  {plural(agent.run_count, "run")}
+                  <br />
+                  {agent.tools?.join(", ") || "No tools"}
+                </p>
+              </div>
+              {agent.live_version !== null ? (
+                <RunForm
+                  agentId={agent.id}
+                  defaultTicket={SAMPLE_TICKET}
+                  showResetExample={Boolean(agent.model?.startsWith("fake-") && agent.tools?.includes("reset_password"))}
+                />
+              ) : null}
+              <Link
+                href={`/app/agents/${agent.id}`}
+                className="inline-flex w-fit items-center gap-1 text-13 text-muted hover:text-fg"
+              >
+                Versions and evals <ArrowUpRight className="size-3.5" />
+              </Link>
             </Card>
-          ))}
-        </div>
-      </Section>
+          )) : <LoadError label="agents" />}
+        </section>
 
-      <Section title="Recent runs" description="Real traffic only. Eval runs live on their eval's page.">
-        {runs.ok && runs.data.runs.length > 0 ? (
-          <RunsTable runs={runs.data.runs} />
-        ) : (
-          <p className="text-sm text-muted">No runs yet. Start one above.</p>
-        )}
-      </Section>
+        <section className="min-w-0 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-medium">Recent runs</h2>
+            <span className="text-xs text-muted">Excludes evals</span>
+          </div>
+          {!runs.ok ? (
+            <LoadError label="recent runs" />
+          ) : runs.data.runs.length > 0 ? (
+            <RunsTable runs={runs.data.runs} />
+          ) : (
+            <p className="rounded-md border border-dashed border-line-strong px-4 py-8 text-center text-sm text-muted">
+              No runs yet. Run a ticket to see its trace here.
+            </p>
+          )}
+        </section>
+      </div>
     </>
+  );
+}
+
+function LoadError({ label }: { label: string }) {
+  return (
+    <p role="alert" className="py-3 text-sm text-danger">
+      Couldn&apos;t load {label}. <a href="/app" className="underline">Retry</a>
+    </p>
+  );
+}
+
+function ApprovalQueue({ total, approvals }: Queue) {
+  if (!total) return <p className="pb-4 text-13 text-muted">No pending approvals for you</p>;
+
+  const rows = approvals.map((request) => (
+    <Link
+      key={request.id}
+      href={`/app/runs/${request.run_id}`}
+      className="flex flex-wrap items-center justify-between gap-2 border-l-2 border-warn px-3 py-2.5 hover:bg-raised focus-visible:outline-2 focus-visible:outline-accent"
+    >
+      <div className="min-w-0 space-y-1 font-mono wrap-anywhere">
+        <p className="text-13">
+          <span className="text-warn">{request.tool}</span>{" "}
+          <bdi>{typeof request.args.user === "string" ? request.args.user : JSON.stringify(request.args)}</bdi>
+        </p>
+        <p className="text-xs leading-relaxed text-muted">
+          {request.agent_name} · {request.run_id} ·{" "}
+          <time dateTime={request.requested_at}>{formatTimestamp(request.requested_at)}</time>
+        </p>
+      </div>
+      <span className="inline-flex items-center gap-1 text-13 font-medium">
+        Review <ArrowUpRight className="size-3.5" />
+      </span>
+    </Link>
+  ));
+
+  return (
+    <section className="mb-5">
+      <h2 className="mb-3 text-sm font-medium">
+        {plural(total, "pending approval")} <span className="text-xs font-normal text-muted">· Simulated actions</span>
+      </h2>
+      <div className="divide-y divide-line bg-warn/5">{rows.slice(0, 3)}</div>
+      {rows.length > 3 ? (
+        <details className="group">
+          <summary className="cursor-pointer py-2 text-13 text-muted hover:text-fg">
+            <span className="group-open:hidden">{plural(rows.length - 3, "more request")}</span>
+            <span className="hidden group-open:inline">Show fewer requests</span>
+            {total > rows.length ? ` · Limited to the oldest ${rows.length}` : null}
+          </summary>
+          <div className="divide-y divide-line bg-warn/5">{rows.slice(3)}</div>
+        </details>
+      ) : null}
+    </section>
   );
 }
 
@@ -121,52 +180,30 @@ function Totals({ rows }: { rows: VersionMetrics[] }) {
   const total = rows.reduce((n, r) => n + r.runs, 0);
   const succeeded = rows.reduce((n, r) => n + r.succeeded, 0);
   const finished = rows.reduce((n, r) => n + r.succeeded + r.failed, 0);
-  const tokens = rows.reduce((n, r) => n + Math.round(r.avg_tokens * r.runs), 0);
+  const tokens = rows.reduce((n, r) => n + r.total_tokens, 0);
   const cost = rows.some((r) => r.cost_usd === null) ? null : rows.reduce((n, r) => n + (r.cost_usd ?? 0), 0);
   return (
     <StatStrip
-      className="border-t border-line py-8"
+      className="border-t border-line py-5"
       stats={[
-        { label: "Runs", hint: "30 days", value: formatCount(total) },
-        { label: "Succeeded", value: finished ? `${Math.round((succeeded / finished) * 100)}%` : "—" },
-        { label: "Tokens", value: formatCount(tokens) },
+        { label: "Runs", hint: "30 days", value: <span title={formatCount(total)}>{formatCompact(total)}</span> },
+        { label: "Succeeded", value: finished ? formatRate(succeeded, finished) : "N/A" },
+        { label: "Tokens", value: <span title={formatCount(tokens)}>{formatCompact(tokens)}</span> },
         { label: "Cost", value: formatCost(cost) },
       ]}
     />
   );
 }
 
-function greeting(user: CurrentUser): string {
-  if (user.isDemo) return "Welcome to the demo.";
-  const first = user.name.split(/\s+/)[0];
-  return first ? `Welcome back, ${first}.` : "Welcome back.";
-}
-
-function ApiDown({ error, status }: { error: string; status: number | null }) {
-  return (
-    <Card className="border-fail/30">
-      <CardHeader>
-        <CardTitle>The API isn&apos;t reachable</CardTitle>
-        <CardDescription>
-          {error}
-          {status ? ` (${status})` : ""}. Start it in <code className="font-mono text-xs text-fg">api/</code> with{" "}
-          <code className="font-mono text-xs text-fg">uv run python -m app.serve</code>.
-        </CardDescription>
-      </CardHeader>
-    </Card>
-  );
-}
-
 export function WorkspaceHomeSkeleton() {
   return (
     <div aria-hidden="true" className="flex flex-col gap-8">
-      <div className="flex flex-col gap-3">
-        <Skeleton className="h-8 w-72" />
-        <Skeleton className="h-8 w-56" />
-        <Skeleton className="h-4 w-96 max-w-full" />
-      </div>
+      <Skeleton className="h-8 w-32" />
       <Skeleton className="h-16 w-full" />
-      <Skeleton className="h-56 w-full rounded-xl" />
+      <div className="grid gap-8 xl:grid-cols-[2fr_3fr]">
+        <Skeleton className="h-80 rounded-md" />
+        <Skeleton className="h-80 rounded-md" />
+      </div>
     </div>
   );
 }

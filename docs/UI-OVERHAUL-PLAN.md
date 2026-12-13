@@ -1058,7 +1058,7 @@ Do not draw UI for these until the backend exists; where a control is implied by
 | `+` next to "Agents" in the sidebar | `POST /agents` exists but there is no create-agent UI and no spec for one in this plan. For now `+` opens a menu with one item, "Load sample agent" (disabled with a tooltip if it is already loaded). Building a create-agent form is out of scope |
 | Workspace switcher | One workspace. The dropdown shows the workspace and sign-out only |
 | Settings, API keys, members | Not in the product. No nav items |
-| Approvals (F5) | Auto-approved and recorded on `attrs.approval`. Show it as an attribute on tool spans; no approval inbox |
+| Approvals (F5) | Low-risk calls run automatically. High-risk calls appear in the Overview queue. Review the target and decide on the run page. |
 
 ### 6.10 Auth and kit pages (listed, lower priority)
 

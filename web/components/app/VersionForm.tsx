@@ -23,7 +23,7 @@ import { Textarea } from "@/components/ui/textarea";
 
 type Base = { number: number; systemPrompt: string; model: string; tools: string[]; maxSteps: number };
 
-const AVAILABLE_TOOLS = ["search_runbooks"];
+const AVAILABLE_TOOLS = ["search_runbooks", "reset_password"];
 
 /** F7. Starts from the live version; saving creates the next immutable version. */
 export function NewVersionDialog({ agentId, base, nextNumber }: { agentId: string; base: Base; nextNumber: number }) {
@@ -43,7 +43,7 @@ export function NewVersionDialog({ agentId, base, nextNumber }: { agentId: strin
           New version
         </Button>
       </DialogTrigger>
-      <DialogContent className="border-line-strong bg-surface sm:max-w-2xl">
+      <DialogContent className="max-h-[90dvh] overflow-y-auto border-line-strong bg-surface sm:max-w-2xl">
         <form action={action} className="flex flex-col gap-5">
           <DialogHeader>
             <DialogTitle className="font-normal tracking-tight">New version from v{base.number}</DialogTitle>
@@ -100,6 +100,9 @@ export function NewVersionDialog({ agentId, base, nextNumber }: { agentId: strin
               ))}
             </fieldset>
           </div>
+          <p className="text-xs text-muted">
+            <code>reset_password</code> simulates a reset for an @acme.test user. Each request pauses for review.
+          </p>
           <p role="alert" className="text-sm text-danger empty:hidden">
             {state.error}
           </p>

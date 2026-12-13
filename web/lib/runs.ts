@@ -1,6 +1,6 @@
 /** Shapes returned by the Tracebase API (api/app/agents.py, api/app/runs.py). */
 
-export type RunStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled";
+export type RunStatus = "queued" | "running" | "waiting_approval" | "succeeded" | "failed" | "cancelled";
 
 export type Agent = {
   id: string;
@@ -58,6 +58,23 @@ export type Span = {
   cost_usd: number | null;
 };
 
-export type RunDetail = RunSummary & { spans: Span[] };
+export type PendingApproval = {
+  id: string;
+  run_id: string;
+  agent_name: string;
+  tool: string;
+  args: Record<string, unknown>;
+  requested_at: string;
+};
 
-export const isActive = (status: RunStatus) => status === "queued" || status === "running";
+export type Approval = Omit<PendingApproval, "run_id" | "agent_name"> & {
+  decision: "pending" | "approved" | "denied" | "cancelled";
+  decided_at: string | null;
+  decided_by: string | null;
+  step: number;
+  call_index: number;
+};
+
+export type RunDetail = RunSummary & { spans: Span[]; approvals: Approval[]; can_review: boolean };
+
+export const isActive = (status: RunStatus) => status === "queued" || status === "running" || status === "waiting_approval";

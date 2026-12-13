@@ -31,9 +31,9 @@ _Updated 2026-12-13 (Phase D local approval flow implemented)._
 | Area | Level | Where it stands |
 | --- | --- | --- |
 | Auth (Google, GitHub, email + password, demo) | R | Better Auth, enumeration-safe, rate-limited, verified-email linking. Tested in the browser locally |
-| API tests | N | 135 pytest tests against real Postgres (schema constraints and status transitions, every failure path above, crash and resume, project isolation, demo caps) |
+| API tests | N | 138 pytest tests against real Postgres (schema constraints and status transitions, every failure path above, crash and resume, project isolation, demo caps) |
 | Types and lint | N | ruff + pyright (app, tests and benchmarks, 0 errors) |
-| App UI | N | shadcn/ui shell and pages (see `../APP-UI-GUIDE.md` in the workspace) |
+| App UI | N | Overview with review queue and recent tickets, run decisions and trace, version editor, evals and per-version latency comparison |
 | CI | N | `.github/workflows/ci.yml`: API lint, format, types, tests on Postgres 17; web lint, types, tests, build; both images build. Passed at b15d576, before the Phase A closeout |
 | Deploy | N | Live on Cloud Run (web at tracebase.samanp.xyz) via `deploy/gcp/*.sh`. The queue worker runs inside the API process, so the API keeps `--no-cpu-throttling` |
 | Budget alert | S | Created by `setup.sh`; not re-checked since deploy |

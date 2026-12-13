@@ -117,6 +117,8 @@ export type VersionMetrics = {
   p50_ms: number | null;
   p95_ms: number | null;
   avg_tokens: number;
+  total_tokens: number;
+  waiting: number;
   /** null = some run's cost is unknown. */
   cost_usd: number | null;
   last_run_at: string;

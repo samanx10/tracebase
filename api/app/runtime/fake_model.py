@@ -111,7 +111,11 @@ class FakeModelClient:
             )
 
         # An explicit offline fixture exercises the approval path without an account service.
-        target = re.search(r"\breset_password\s+(?:for\s+)?([\w.-]+@acme\.test)\b", ticket, re.I)
+        target = re.search(
+            r"\breset_password\s+(?:for\s+)?([\w.-]+@acme\.test)(?=$|\s|[.,!?](?:\s|$))",
+            ticket,
+            re.I,
+        )
         if (
             "reset_password" in tool_names
             and target
@@ -151,6 +155,17 @@ class FakeModelClient:
             if top
             else "No runbook covers this ticket; a human needs to look at it."
         )
+        for message in messages:
+            if isinstance(message, ToolResultMessage) and message.call.name == "reset_password":
+                action = "escalate"
+                if message.result.get("simulated"):
+                    summary = (
+                        "Reset simulated. A support engineer must handle any real account change."
+                    )
+                elif message.result.get("error") == "not_approved":
+                    summary = "Reset denied. Escalate the ticket without changing the account."
+                else:
+                    summary = "Reset unconfirmed. Check the request before taking further action."
         return {
             "category": category,
             "priority": priority,

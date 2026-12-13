@@ -35,6 +35,7 @@ const RUN: Record<RunStatus, [Dot, string]> = {
   running: ["running", "Running"],
   succeeded: ["pass", "Succeeded"],
   failed: ["fail", "Failed"],
+  waiting_approval: ["warn", "Needs review"],
   cancelled: ["warn", "Cancelled"],
 };
 

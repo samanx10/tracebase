@@ -4,13 +4,11 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { Suspense } from "react";
 
-import { EmptyState, PageHeader, Section, StatStrip } from "@/components/app/PageParts";
+import { EmptyState, PageHeader, StatStrip } from "@/components/app/PageParts";
 import { LiveStatus } from "@/components/app/StatusBadge";
-import { Card } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { apiGet } from "@/lib/api";
-import { formatCount, formatDuration, formatCost } from "@/lib/format";
+import { formatCount, formatDuration, formatCost, formatRate } from "@/lib/format";
 import type { VersionMetrics } from "@/lib/release";
 import { requireUser } from "@/lib/session";
 import { cn } from "@/lib/utils";
@@ -40,17 +38,21 @@ async function Metrics({ searchParams }: Pick<PageProps<"/app/metrics">, "search
   const succeeded = rows.reduce((n, r) => n + r.succeeded, 0);
   const cost = rows.some((r) => r.cost_usd === null) ? null : rows.reduce((n, r) => n + (r.cost_usd ?? 0), 0);
 
+  const waiting = rows.reduce((n, r) => n + r.waiting, 0);
+  const maxLatency = Math.max(1, ...rows.map((r) => r.p95_ms ?? 0));
+
   return (
     <>
       <PageHeader
-        title="Metrics."
-        tone="By version, from real traffic."
-        description="Eval runs are left out. Cost reads “unknown” when any model in the window has no price, never $0."
+        title="Metrics"
+        description="Live traffic by version. Evaluation runs are excluded."
         actions={<WindowControl days={days} />}
       />
 
       {!result.ok ? (
-        <p className="text-sm text-danger">Couldn&apos;t load metrics: {result.error}.</p>
+        <p role="alert" className="text-sm text-danger">
+          Couldn&apos;t load metrics. <a className="underline" href={`/app/metrics?days=${days}`}>Retry</a>
+        </p>
       ) : rows.length === 0 ? (
         <EmptyState
           icon={<ChartColumn />}
@@ -65,60 +67,76 @@ async function Metrics({ searchParams }: Pick<PageProps<"/app/metrics">, "search
       ) : (
         <>
           <StatStrip
-            className="border-t border-line py-8"
+            className="border-y border-line py-6"
             stats={[
               { label: "Runs", hint: `${days} days`, value: formatCount(runs) },
-              { label: "Succeeded", value: finished ? `${Math.round((succeeded / finished) * 100)}%` : "—" },
+              { label: "Succeeded", value: finished ? formatRate(succeeded, finished) : "N/A" },
               { label: "Versions", value: String(rows.length) },
               { label: "Cost", value: formatCost(cost) },
             ]}
           />
-          <Section title="Per version" description="Latency is over finished runs. Tokens are the mean per run.">
-            <Card className="gap-0 overflow-hidden py-0">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Agent</TableHead>
-                    <TableHead>Version</TableHead>
-                    <TableHead className="text-right">Runs</TableHead>
-                    <TableHead className="text-right">Success</TableHead>
-                    <TableHead className="text-right">p50</TableHead>
-                    <TableHead className="text-right">p95</TableHead>
-                    <TableHead className="text-right">Tokens</TableHead>
-                    <TableHead className="text-right">Cost</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody className="font-mono text-xs">
-                  {rows.map((v) => (
-                    <TableRow key={v.version_id}>
-                      <TableCell className="text-13">
-                        <Link href={`/app/agents/${v.agent_id}`} className="text-fg hover:underline">
-                          {v.agent_name}
-                        </Link>
-                      </TableCell>
-                      <TableCell>
-                        <span className="flex items-center gap-2 text-fg">
-                          v{v.version}
-                          {v.is_live ? <LiveStatus /> : null}
-                          <span className="text-dim">{v.model}</span>
-                        </span>
-                      </TableCell>
-                      <TableCell className="text-right text-fg">{formatCount(v.runs)}</TableCell>
-                      <TableCell className="text-right text-fg">
-                        {v.success_rate === null ? "—" : `${Math.round(v.success_rate * 100)}%`}
-                      </TableCell>
-                      <TableCell className="text-right text-muted">{ms(v.p50_ms)}</TableCell>
-                      <TableCell className="text-right text-muted">{ms(v.p95_ms)}</TableCell>
-                      <TableCell className="text-right text-muted">{formatCount(Math.round(v.avg_tokens))}</TableCell>
-                      <TableCell className="text-right text-muted">
-                        {formatCost(v.cost_usd)}
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </Card>
-          </Section>
+          <section className="mt-8" aria-labelledby="version-heading">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h2 id="version-heading" className="text-base font-medium">Version performance</h2>
+              {waiting > 0 && (user.isDemo ? (
+                <span className="text-sm text-warn">{formatCount(waiting)} awaiting review across demo sessions</span>
+              ) : (
+                <Link href="/app" className="text-sm text-warn hover:underline">
+                  {formatCount(waiting)} awaiting review
+                </Link>
+              ))}
+            </div>
+            <p className="mt-2 max-w-2xl text-sm leading-relaxed text-muted">
+              Latency includes time spent waiting for review. The solid bar marks the median. The muted segment extends to the 95th percentile.
+            </p>
+            <ul className="mt-5 divide-y divide-line rounded-md border border-line bg-surface">
+              {rows.map((v) => (
+                <li key={v.version_id} className="grid min-w-0 items-center gap-5 p-4 wrap-anywhere lg:grid-cols-[1fr_2fr] xl:grid-cols-[1fr_1.2fr_2fr] xl:p-5">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Link href={`/app/agents/${v.agent_id}`} className="text-sm font-medium hover:underline">
+                        {v.agent_name} v{v.version}
+                      </Link>
+                      {v.is_live && <LiveStatus />}
+                    </div>
+                    <p className="mt-1 font-mono text-xs text-muted">{v.model}</p>
+                  </div>
+                  <div className="lg:col-span-2 lg:row-start-2 xl:col-span-1 xl:col-start-2 xl:row-start-1">
+                    {v.p95_ms === null || v.p50_ms === null ? (
+                      <p className="text-xs text-muted">No finished runs yet</p>
+                    ) : (
+                      <>
+                        <div className="flex flex-wrap justify-between gap-2 font-mono text-xs">
+                          <span><span className="text-muted">p50 </span>{formatDuration(v.p50_ms)}</span>
+                          <span><span className="text-muted">p95 </span>{formatDuration(v.p95_ms)}</span>
+                        </div>
+                        <div className="relative mt-2 h-1.5 overflow-hidden rounded-full bg-line" aria-hidden="true">
+                          <div className="absolute h-full bg-accent/40" style={{ width: `${100 * v.p95_ms / maxLatency}%` }} />
+                          <div className="absolute h-full bg-accent" style={{ width: `${100 * v.p50_ms / maxLatency}%` }} />
+                        </div>
+                      </>
+                    )}
+                  </div>
+                  <dl className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-4 lg:text-right">
+                    {[
+                      ["Runs", formatCount(v.runs)],
+                      ["Succeeded", v.success_rate === null ? "N/A" : formatRate(v.succeeded, v.succeeded + v.failed)],
+                      ["Avg tokens", v.p50_ms === null ? "N/A" : formatCount(Math.round(v.avg_tokens))],
+                      ["Cost", formatCost(v.cost_usd)],
+                    ].map(([label, value]) => (
+                      <div key={label}>
+                        <dt className="text-muted">{label}</dt>
+                        <dd className="mt-1 font-mono text-13">{value}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                </li>
+              ))}
+            </ul>
+            <p className="mt-4 text-xs leading-relaxed text-muted">
+              Success counts completed runs and excludes cancellations. Costs are unknown when a model has no price.
+            </p>
+          </section>
         </>
       )}
     </>
@@ -147,5 +165,3 @@ function WindowControl({ days }: { days: number }) {
     </nav>
   );
 }
-
-const ms = (value: number | null) => (value === null ? "—" : formatDuration(value));

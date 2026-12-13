@@ -72,17 +72,19 @@ export type Stat = { label: string; value: ReactNode; hint?: ReactNode };
 /** Big numbers with small labels, split by vertical rules. No boxes. */
 export function StatStrip({ stats, className }: { stats: Stat[]; className?: string }) {
   return (
-    <dl className={cn("grid grid-cols-2 gap-y-6 sm:grid-cols-4", className)}>
-      {stats.map((stat, i) => (
-        <div key={stat.label} className={cn("flex flex-col-reverse gap-1 pr-4", i > 0 && "sm:border-l sm:border-line sm:pl-6")}>
-          <dt className="text-xs text-muted">
-            {stat.label}
-            {stat.hint ? <span className="text-dim"> · {stat.hint}</span> : null}
-          </dt>
-          <dd className="font-mono text-lg tracking-tight text-fg">{stat.value}</dd>
-        </div>
-      ))}
-    </dl>
+    <div className="@container">
+      <dl className={cn("grid grid-cols-2 gap-y-6 wrap-anywhere @xl:grid-cols-4", className)}>
+        {stats.map((stat, i) => (
+          <div key={stat.label} className={cn("flex flex-col-reverse gap-1 pr-4", i > 0 && "@xl:border-l @xl:border-line @xl:pl-6")}>
+            <dt className="text-xs text-muted">
+              {stat.label}
+              {stat.hint ? <span className="text-dim"> · {stat.hint}</span> : null}
+            </dt>
+            <dd className="font-mono text-lg tracking-tight text-fg">{stat.value}</dd>
+          </div>
+        ))}
+      </dl>
+    </div>
   );
 }
 

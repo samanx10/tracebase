@@ -16,6 +16,6 @@ export default function AppHome({ searchParams }: PageProps<"/app">) {
 async function Home({ searchParams }: Pick<PageProps<"/app">, "searchParams">) {
   const user = await requireUser("/app");
   if (!user.workspaceId) redirect("/onboarding");
-  const { sample } = await searchParams;
-  return <WorkspaceHome user={user} sampleRequested={sample === "requested"} />;
+  const { sample, error } = await searchParams;
+  return <WorkspaceHome user={user} sampleRequested={sample === "requested"} sampleError={error === "sample"} />;
 }
