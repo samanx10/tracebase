@@ -19,10 +19,10 @@ _Updated 2026-12-13 (Phase B tracing started)._
 | F3 | Model and tool calls | N | Provider-neutral `ModelClient`; offline `fake-triage` and Gemini on Vertex. Structured `TriageResult`, one output retry, per-run token budget across attempts, `max_steps`, bad tool args sent back to the model, ungranted tools refused |
 | F4 | Trace view | N | Model and tool spans inherit parents through contextvars. Tested nested parallel branches, exception cleanup, recovery and stale-worker rejection. Waterfall with 1 s polling and per-model usage and cost |
 | F5 | Approval pause | S | `risk` on every tool; policy auto-approves and records `approval: auto` on the span. Day 6: high-risk calls pause the run |
-| F6 | Save as case | N | Any run becomes a case with a human-set expected category; once per run |
+| F6 | Save as case | N | Finished runs snapshot completed tool calls and the expected category. Both sides replay matching calls. Unrecorded calls block promotion. Seeded cases still use live tools |
 | F7 | New version | N | Edit prompt, model, tools, steps; identical content refused; numbered under a row lock |
 | F8 | Evals | S | Every case on candidate and live, one scorer (`category_match`), one trial, baseline re-run each time. Runs as one durable job; resumes without re-running scored cases |
-| F9 | Gate | S | Passes when candidate mean ≥ live mean; ordered reasons stored. Catches the planted regression (removing a category from the prompt) in tests and in the browser |
+| F9 | Gate | S | Requires matching tool recordings and candidate mean ≥ live mean; ordered reasons stored. Catches the planted regression (removing a category from the prompt) in tests and in the browser |
 | F10 | Promote and roll back | N | Promotion needs a passing eval against the *current* live version (stale evals refused); compare-and-set pointer flip; append-only history; rollback undoes the last promotion |
 | F11 | Metrics | S | Per-version runs, success rate, p50/p95, tokens, cost (unknown stays unknown), computed on read over a window. Later: rollups |
 
@@ -42,7 +42,7 @@ _Updated 2026-12-13 (Phase B tracing started)._
 
 1. The gate is mean-vs-mean on one trial: one flaky case can pass or fail it. Day 6: trials and
    "no reliably passing case now reliably fails".
-2. Phase B still needs recorded tool outputs for case replay, time to first token, tracing
+2. Phase B still needs time to first token, tracing
    overhead measurements and the SSE experiment. Live view currently polls every second.
 3. Durability hasn't been exercised on the deployed service yet (the `kill -9` test ran locally).
    A run queued while every Cloud Run instance is scaled to zero waits for the next request.

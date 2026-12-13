@@ -267,3 +267,61 @@ def test_score_and_gate_units():
     )
     assert worse.verdict == "fail"
     assert worse.reasons[1:] == ["Regressed: a", "Regressed: c", "Improved: b"]
+
+
+def test_active_run_cannot_be_snapshotted(client):
+    aid = setup(client)["id"]
+    rid = client.post(f"/agents/{aid}/runs", json={"ticket": "vpn"}).json()["id"]
+    response = client.post(
+        f"/agents/{aid}/cases", json={"run_id": rid, "expected_category": "network"}
+    )
+    assert response.status_code == 409
+
+
+def test_saved_case_replays_snapshot_on_both_sides_even_after_source_deletion(client, monkeypatch):
+    from dataclasses import replace
+
+    from app.tools import REGISTRY
+    from tests.test_durability import sql
+
+    aid = setup(client)["id"]
+    source = run(client, aid)
+    saved = client.post(
+        f"/agents/{aid}/cases", json={"run_id": source["id"], "expected_category": "network"}
+    ).json()
+    sql(client, "DELETE FROM runs WHERE id = %s", source["id"])
+    calls = []
+    tool = REGISTRY["search_runbooks"]
+
+    def changed(args):
+        calls.append(args)
+        return {"results": []}
+
+    monkeypatch.setitem(REGISTRY, "search_runbooks", replace(tool, fn=changed))
+    ev = eval_of(client, aid, new_version(client, aid, BETTER_PROMPT)["id"])
+    assert len(calls) == 2 * len(SAMPLE_CASES)
+    row = next(r for r in ev["results"] if r["case_id"] == saved["id"])
+    for side in ("candidate", "baseline"):
+        detail = client.get("/runs/" + row[side + "_run_id"]).json()
+        span = detail["spans"][2]
+        assert span["attrs"]["case_replay"]
+        assert span["output"] == source["spans"][2]["output"]
+
+
+def test_unrecorded_calls_fail_without_live_fallback(client):
+    from tests.test_runs_api import VALID, Scripted, text_turn
+
+    aid = setup(client)["id"]
+    use_model(client, Scripted(text_turn(VALID)))
+    source = run(client, aid)
+    saved = client.post(
+        f"/agents/{aid}/cases", json={"run_id": source["id"], "expected_category": "network"}
+    ).json()
+    use_model(client, FakeModelClient())
+    ev = eval_of(client, aid, new_version(client, aid, BETTER_PROMPT)["id"])
+    row = next(r for r in ev["results"] if r["case_id"] == saved["id"])
+    detail = client.get("/runs/" + row["candidate_run_id"]).json()
+    assert ev["verdict"] == "fail" and not ev["promotable"]
+    assert detail["error_code"] == "replay_mismatch"
+    assert detail["spans"][-1]["status"] == "error"
+    assert row["candidate_score"] == 0

@@ -126,7 +126,7 @@ async def save_case(
     """
     async with pool.connection() as conn:
         cur = await conn.execute(
-            "SELECT id, input, eval_id FROM runs WHERE project_id = %s AND id = %s"
+            "SELECT id, input, eval_id, status FROM runs WHERE project_id = %s AND id = %s"
             " AND agent_id = %s",
             (scope.project, body.run_id, agent_id),
         )
@@ -135,10 +135,13 @@ async def save_case(
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Run not found for this agent")
         if run["eval_id"] is not None:
             raise _conflict("This run was made by an eval; save the original run instead.")
+        if run["status"] in ("queued", "running"):
+            raise _conflict("Wait for the run to finish before saving a case.")
         name = body.name or _case_name(run["input"]["ticket"])
         cur = await conn.execute(
             "INSERT INTO eval_cases (id, project_id, agent_id, name, input, expected,"
-            " source_run_id, created_by) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)"
+            " source_run_id, created_by, recorded_tools)"
+            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, snapshot_tools(%s))"
             " ON CONFLICT (agent_id, source_run_id) DO NOTHING"
             " RETURNING id, name, input, expected, source_run_id, created_at",
             (
@@ -150,6 +153,7 @@ async def save_case(
                 Jsonb({"category": body.expected_category}),
                 body.run_id,
                 scope.user,
+                body.run_id,
             ),
         )
         case = await cur.fetchone()

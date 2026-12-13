@@ -58,7 +58,8 @@ async def execute_run(pool: DbPool, models: ModelRouter, run_id: str, lease: Lea
     async with fenced(pool, lease) as conn:
         cur = await conn.execute(
             "UPDATE runs SET status = 'running', started_at = coalesce(started_at, now())"
-            " WHERE id = %s AND status IN ('queued', 'running') RETURNING version_id, input",
+            " WHERE id = %s AND status IN ('queued', 'running')"
+            " RETURNING version_id, input, eval_case_id",
             (run_id,),
         )
         claimed = await cur.fetchone()
@@ -70,6 +71,12 @@ async def execute_run(pool: DbPool, models: ModelRouter, run_id: str, lease: Lea
             (claimed["version_id"],),
         )
         version = await one(cur)
+        recorded = None
+        if claimed["eval_case_id"]:
+            cur = await conn.execute(
+                "SELECT recorded_tools FROM eval_cases WHERE id = %s", (claimed["eval_case_id"],)
+            )
+            recorded = (await one(cur))["recorded_tools"]
         cp = await checkpoint.load(conn, run_id)
         # A worker may have persisted usage before it could checkpoint the turn.
         cur = await conn.execute(
@@ -89,7 +96,7 @@ async def execute_run(pool: DbPool, models: ModelRouter, run_id: str, lease: Lea
             await checkpoint.save(conn, run_id, cp)
 
     try:
-        outcome = await _loop(pool, lease, run_id, spans, models, version, cp, remaining)
+        outcome = await _loop(pool, lease, run_id, spans, models, version, cp, remaining, recorded)
     except LeaseLost:
         raise
     except Exception as exc:
@@ -161,6 +168,7 @@ async def _loop(
     version: dict[str, Any],
     cp: Checkpoint,
     remaining: int,
+    recorded: dict[str, dict[str, Any]] | None,
 ) -> Outcome:
     model = version["model"]
     try:
@@ -184,7 +192,25 @@ async def _loop(
                 async with spans.span(
                     kind="tool", name=f"tool.{call.name}", input=call.args
                 ) as span:
-                    result = await _run_tool(pool, lease, run_id, span, cp, tools, index, call)
+                    if recorded is None:
+                        result = await _run_tool(pool, lease, run_id, span, cp, tools, index, call)
+                    else:
+                        entry = recorded.get(f"{cp.step}:{index}")
+                        if (
+                            not entry
+                            or call.name not in tools
+                            or entry["tool"] != call.name
+                            or entry["args"] != call.args
+                        ):
+                            span.status = "error"
+                            span.output = {"error": "replay_mismatch"}
+                            return _failed(
+                                "replay_mismatch",
+                                f"Unrecorded {call.name} at step {cp.step}, call {index}",
+                            )
+                        span.status = "ok" if entry["ok"] else "error"
+                        span.attrs["case_replay"] = True
+                        result = ToolResultMessage(call, entry["result"])
                     span.output = result.result
                 cp.messages.append(result)
             await save()

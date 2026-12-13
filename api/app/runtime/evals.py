@@ -43,7 +43,15 @@ def score_case(expected: dict[str, Any], run: dict[str, Any]) -> Score:
     """1 if the run succeeded with the expected category, else 0. A failed run scores 0."""
     want = expected.get("category")
     if run["status"] != "succeeded":
-        return Score(Decimal(0), {"expected": want, "got": None, "run_status": run["status"]})
+        return Score(
+            Decimal(0),
+            {
+                "expected": want,
+                "got": None,
+                "run_status": run["status"],
+                "error_code": run.get("error_code"),
+            },
+        )
     got = (run["output"] or {}).get("category")
     return Score(Decimal(int(got == want)), {"expected": want, "got": got})
 
@@ -69,6 +77,14 @@ def gate(cases: list[dict[str, Any]]) -> Verdict:
     improved = [c["name"] for c in cases if c["candidate"].value > c["baseline"].value]
     reasons = [f"Regressed: {name}" for name in regressed]
     reasons += [f"Improved: {name}" for name in improved]
+    mismatches = [
+        f"Tool replay mismatch on {side}: {case['name']}"
+        for case in cases
+        for side in ("candidate", "baseline")
+        if case[side].detail.get("error_code") == "replay_mismatch"
+    ]
+    if mismatches:
+        return Verdict("fail", cand, base, mismatches + reasons)
     if cand < base:
         reasons.insert(0, f"Candidate mean {cand:.2f} is below the live version's {base:.2f}")
         return Verdict("fail", cand, base, reasons)
