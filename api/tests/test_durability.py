@@ -259,10 +259,10 @@ def test_an_interrupted_eval_resumes_without_rerunning_scored_cases(client):
 
     ev = client.get(f"/evals/{res.json()['id']}").json()
     assert ev["status"] == "done" and ev["verdict"] == "pass"
-    # 3 cases x 2 versions x 2 calls, plus the one that died: nothing finished ran twice.
-    assert model.calls == 13
+    # 3 cases x 3 trials x 2 versions x 2 calls, plus the one that died: nothing finished ran twice.
+    assert model.calls == 37
     runs = sql(client, "SELECT status FROM runs WHERE eval_id = %s", ev["id"])
-    assert len(runs) == 6 and all(r["status"] == "succeeded" for r in runs)
+    assert len(runs) == 18 and all(r["status"] == "succeeded" for r in runs)
 
 
 # ---------------------------------------------------------------- the queue itself

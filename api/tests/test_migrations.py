@@ -340,3 +340,38 @@ def test_a_tool_execution_is_keyed_by_its_place_in_the_run(conn):
         conn.execute(insert, (run_id,))
     with pytest.raises(errors.CheckViolation), conn.transaction():
         conn.execute("UPDATE tool_executions SET status = 'done' WHERE run_id = %s", (run_id,))
+
+
+def test_upgrade_existing_eval_and_freeze_snapshot(conn):
+    from app.migrate import MIGRATIONS_DIR
+
+    conn.execute("CREATE SCHEMA legacy")
+    conn.execute("SET LOCAL search_path TO legacy")
+    for path in sorted(MIGRATIONS_DIR.glob("00[1-6]_*.sql")):
+        conn.execute(path.read_text())
+    aid, live = seed_agent(conn)
+    eid = seed_eval(conn, aid, seed_v2(conn, aid), live)
+    rid = seed_run(conn, aid, live)
+    conn.execute(
+        """INSERT INTO eval_cases (id,project_id,agent_id,name,input,expected,created_by)
+           VALUES ('case_1','prj_a',%s,'VPN','{}','{"category":"network"}','u')""",
+        (aid,),
+    )
+    conn.execute("UPDATE runs SET eval_id=%s,eval_case_id='case_1' WHERE id=%s", (eid, rid))
+    conn.execute(
+        """INSERT INTO eval_results (eval_id,case_id,version_id,run_id,scorer,score)
+           VALUES (%s,'case_1',%s,%s,'category_match',1)""",
+        (eid, live, rid),
+    )
+    conn.execute("UPDATE eval_runs SET status='running'")
+    conn.execute("UPDATE eval_runs SET status='done', verdict='pass',finished_at=now()")
+    conn.execute("SET CONSTRAINTS ALL IMMEDIATE")
+    conn.execute((MIGRATIONS_DIR / "007_eval_trials.sql").read_text())
+    assert conn.execute(
+        """SELECT trials,trial,cached,cache_key,name FROM eval_runs e
+           JOIN eval_results r ON r.eval_id=e.id JOIN eval_suite s USING(eval_id,case_id)"""
+    ).fetchone() == (1, 1, False, None, "VPN")
+    with pytest.raises(errors.CheckViolation), conn.transaction():
+        conn.execute("UPDATE eval_suite SET expected='{}'")
+    with pytest.raises(errors.CheckViolation), conn.transaction():
+        conn.execute("UPDATE eval_runs SET trials=3")

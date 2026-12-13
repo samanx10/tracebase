@@ -6,7 +6,7 @@ The fake model reads the prompt's category list (see fake_model.py), so removing
 
 from decimal import Decimal
 
-from app.runtime.evals import Score, gate, score_case
+from app.runtime.evals import Comparison, Score, gate, score_case
 from app.runtime.fake_model import FakeModelClient
 from app.sample_agent import SAMPLE_CASES, SYSTEM_PROMPT
 from tests.conftest import drain
@@ -31,8 +31,11 @@ def new_version(client, agent_id: str, prompt: str) -> dict:
     return res.json()
 
 
-def eval_of(client, agent_id: str, version_id: str) -> dict:
-    res = client.post(f"/agents/{agent_id}/evals", json={"candidate_version_id": version_id})
+def eval_of(client, agent_id: str, version_id: str, *, use_cache: bool = True) -> dict:
+    res = client.post(
+        f"/agents/{agent_id}/evals",
+        json={"candidate_version_id": version_id, "use_cache": use_cache},
+    )
     assert res.status_code == 202, res.text
     drain(client)
     detail = client.get(f"/evals/{res.json()['id']}")
@@ -116,8 +119,8 @@ def test_the_gate_catches_a_planted_regression(client):
     ev = eval_of(client, agent["id"], v2["id"])
     assert ev["verdict"] == "fail" and ev["promotable"] is False
     assert ev["candidate_score"] < ev["baseline_score"]
-    assert "below" in ev["reasons"][0]
-    assert "Regressed: Phishing email reported" in ev["reasons"]
+    assert ev["reasons"][0].startswith("Regressed: Phishing email reported")
+    assert "category_match" in ev["reasons"][0]
     phishing = next(r for r in ev["results"] if r["name"] == "Phishing email reported")
     assert phishing["candidate_detail"]["got"] == "other"
     assert phishing["candidate_detail"]["checks"] == {
@@ -264,17 +267,18 @@ def test_score_and_gate_units():
     assert score_case({"category": "network"}, failed).value == 0
 
     one, zero = Score(Decimal(1), {}), Score(Decimal(0), {})
-    tie = gate([{"name": "a", "candidate": one, "baseline": one}])
+    tie = gate([Comparison("a", candidate=[one] * 3, baseline=[one] * 3)])
     assert tie.verdict == "pass"
     worse = gate(
         [
-            {"name": "a", "candidate": zero, "baseline": one},
-            {"name": "b", "candidate": one, "baseline": zero},
-            {"name": "c", "candidate": zero, "baseline": one},
+            Comparison("a", candidate=[zero] * 3, baseline=[one] * 3),
+            Comparison("b", candidate=[one] * 3, baseline=[zero] * 3),
         ]
     )
+    assert worse.candidate == worse.baseline
     assert worse.verdict == "fail"
-    assert worse.reasons[1:] == ["Regressed: a", "Regressed: c", "Improved: b"]
+    assert worse.reasons[0].startswith("Regressed: a (live 3/3, candidate 0/3)")
+    assert worse.reasons[-1].startswith("Improved: b")
 
 
 def test_active_run_cannot_be_snapshotted(client):
@@ -307,7 +311,7 @@ def test_saved_case_replays_snapshot_on_both_sides_even_after_source_deletion(cl
 
     monkeypatch.setitem(REGISTRY, "search_runbooks", replace(tool, fn=changed))
     ev = eval_of(client, aid, new_version(client, aid, BETTER_PROMPT)["id"])
-    assert len(calls) == 2 * len(SAMPLE_CASES)
+    assert len(calls) == 6 * len(SAMPLE_CASES)
     row = next(r for r in ev["results"] if r["case_id"] == saved["id"])
     for side in ("candidate", "baseline"):
         detail = client.get("/runs/" + row[side + "_run_id"]).json()
@@ -383,7 +387,7 @@ def test_required_tool_needs_a_successful_result_and_forbidden_attempt_blocks_ti
             return text_turn(VALID)
 
     use_model(client, ForbiddenRequest())
-    ev = eval_of(client, aid, candidate["id"])
+    ev = eval_of(client, aid, candidate["id"], use_cache=False)
     assert ev["candidate_score"] == ev["baseline_score"]
     assert ev["verdict"] == "fail" and not ev["promotable"]
     assert ev["reasons"][0].startswith("Forbidden tool requested")

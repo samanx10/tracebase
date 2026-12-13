@@ -59,7 +59,7 @@ async def execute_run(pool: DbPool, models: ModelRouter, run_id: str, lease: Lea
         cur = await conn.execute(
             "UPDATE runs SET status = 'running', started_at = coalesce(started_at, now())"
             " WHERE id = %s AND status IN ('queued', 'running')"
-            " RETURNING version_id, input, eval_case_id",
+            " RETURNING version_id, input, eval_case_id, eval_id",
             (run_id,),
         )
         claimed = await cur.fetchone()
@@ -74,7 +74,8 @@ async def execute_run(pool: DbPool, models: ModelRouter, run_id: str, lease: Lea
         recorded = None
         if claimed["eval_case_id"]:
             cur = await conn.execute(
-                "SELECT recorded_tools FROM eval_cases WHERE id = %s", (claimed["eval_case_id"],)
+                "SELECT recorded_tools FROM eval_suite WHERE eval_id = %s AND case_id = %s",
+                (claimed["eval_id"], claimed["eval_case_id"]),
             )
             recorded = (await one(cur))["recorded_tools"]
         cp = await checkpoint.load(conn, run_id)

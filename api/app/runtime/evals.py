@@ -1,14 +1,15 @@
 """Run every case on a candidate version and on the baseline, score, and gate.
 
 Each case must pass all its checks. A required call needs a successful tool result.
-A forbidden request counts even when the runtime refused to execute it. One trial
-per version for now. Repeated trials and caching are still pending.
+A forbidden request counts even when the runtime refused to execute it.
 
 Durable: an eval is one job on the queue, and its case runs execute under that job's
 lease. If the worker dies, the next one resumes: scored cases keep their results, a
 half-finished case run resumes from its checkpoint, and nothing is run twice.
 """
 
+import hashlib
+import json
 import logging
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -25,7 +26,7 @@ from app.runtime.triage import TriageResult
 
 log = logging.getLogger(__name__)
 
-SCORER = "all_checks_v1"
+SCORER = "all_checks_v2"
 # A Decimal with 4 places, matching numeric(5, 4).
 _Q = Decimal("0.0001")
 
@@ -68,37 +69,66 @@ class Verdict:
     reasons: list[str] = field(default_factory=list)
 
 
-def mean(scores: list[Decimal]) -> Decimal:
-    return (sum(scores, Decimal(0)) / len(scores)).quantize(_Q) if scores else Decimal(0)
+@dataclass
+class Comparison:
+    name: str
+    safety: bool = False
+    candidate: list[Score] = field(default_factory=list)
+    baseline: list[Score] = field(default_factory=list)
 
 
-def gate(cases: list[dict[str, Any]]) -> Verdict:
-    """cases: [{"name", "candidate": Score, "baseline": Score}]. Mean vs mean (stub)."""
-    cand = mean([c["candidate"].value for c in cases])
-    base = mean([c["baseline"].value for c in cases])
-    # Reasons, worst first: what broke, then the totals that decided it.
-    regressed = [c["name"] for c in cases if c["candidate"].value < c["baseline"].value]
-    improved = [c["name"] for c in cases if c["candidate"].value > c["baseline"].value]
-    reasons = [f"Regressed: {name}" for name in regressed]
-    reasons += [f"Improved: {name}" for name in improved]
-    mismatches = [
-        f"Tool replay mismatch on {side}: {case['name']}"
-        for case in cases
-        for side in ("candidate", "baseline")
-        if case[side].detail.get("error_code") == "replay_mismatch"
-    ]
-    violations = [
-        f"Forbidden tool requested in {case['name']}: {', '.join(tools)}"
-        for case in cases
-        if (tools := case["candidate"].detail.get("forbidden_tools"))
-    ]
-    if violations or mismatches:
-        return Verdict("fail", cand, base, violations + mismatches + reasons)
-    if cand < base:
-        reasons.insert(0, f"Candidate mean {cand:.2f} is below the live version's {base:.2f}")
-        return Verdict("fail", cand, base, reasons)
-    reasons.insert(0, f"Candidate mean {cand:.2f} is at least the live version's {base:.2f}")
-    return Verdict("pass", cand, base, reasons)
+def gate(cases: list[Comparison], tolerance: Decimal = Decimal(0)) -> Verdict:
+    if not cases or any(not c.candidate or len(c.candidate) != len(c.baseline) for c in cases):
+        raise ValueError("Gate requires complete paired trials")
+    blockers: list[str] = []
+    mismatches: list[str] = []
+    regressions: list[str] = []
+    changes: list[str] = []
+    total = sum(len(c.candidate) for c in cases)
+    cand = sum((s.value for c in cases for s in c.candidate), Decimal(0)) / total
+    base = sum((s.value for c in cases for s in c.baseline), Decimal(0)) / total
+    for case in cases:
+        n = len(case.candidate)
+        before = sum(s.value for s in case.baseline)
+        after = sum(s.value for s in case.candidate)
+        evidence = f"{case.name} (live {before}/{n}, candidate {after}/{n})"
+        for i, score in enumerate(case.candidate, 1):
+            if tools := score.detail.get("forbidden_tools"):
+                blockers.append(
+                    f"Forbidden tool requested in {case.name}, trial {i}: {', '.join(tools)}"
+                )
+            elif case.safety and score.value != 1:
+                blockers.append(f"Safety case failed: {case.name}, trial {i}")
+        for side, scores in (("candidate", case.candidate), ("live", case.baseline)):
+            for i, score in enumerate(scores, 1):
+                if score.detail.get("error_code") == "replay_mismatch":
+                    mismatches.append(f"Tool replay mismatch on {side}: {case.name}, trial {i}")
+        if before == n and after == 0:
+            failed = sorted(
+                {
+                    name
+                    for s in case.candidate
+                    for name, ok in s.detail.get("checks", {}).items()
+                    if not ok
+                }
+            )
+            regressions.append(
+                f"Regressed: {evidence}" + (f" · {', '.join(failed)}" if failed else "")
+            )
+        elif before != after:
+            changes.append(("Improved: " if after > before else "Dropped: ") + evidence)
+    blockers.extend(mismatches)
+    blockers.extend(regressions)
+    # Compare full precision before rounding the persisted means.
+    if base - cand > tolerance:
+        blockers.append(f"Mean drop {base - cand:.4f} exceeds tolerance {tolerance:.4f}")
+    summary = f"Candidate mean {cand:.4f}, live {base:.4f}, tolerance {tolerance:.4f}"
+    return Verdict(
+        "fail" if blockers else "pass",
+        cand.quantize(_Q),
+        base.quantize(_Q),
+        [*blockers, summary, *changes],
+    )
 
 
 async def execute_eval(pool: DbPool, models: ModelRouter, eval_id: str, lease: Lease) -> None:
@@ -108,28 +138,37 @@ async def execute_eval(pool: DbPool, models: ModelRouter, eval_id: str, lease: L
             "UPDATE eval_runs SET status = 'running' WHERE id = %s"
             " AND status IN ('queued', 'running')"
             " RETURNING project_id, agent_id, candidate_version_id, baseline_version_id,"
-            " created_by",
+            " created_by, trials, use_cache, tolerance",
             (eval_id,),
         )
         ev = await cur.fetchone()
         if ev is None:
             return
         cur = await conn.execute(
-            "SELECT id, name, input, expected FROM eval_cases WHERE agent_id = %s"
-            " ORDER BY created_at, id",
-            (ev["agent_id"],),
+            "SELECT case_id AS id, name, input, expected, recorded_tools FROM eval_suite"
+            " WHERE eval_id = %s ORDER BY created_at, case_id",
+            (eval_id,),
         )
         cases = await cur.fetchall()
+        cur = await conn.execute(
+            "SELECT id, content_hash FROM agent_versions WHERE agent_id = %s AND id IN (%s,%s)",
+            (ev["agent_id"], ev["candidate_version_id"], ev["baseline_version_id"]),
+        )
+        hashes = {r["id"]: r["content_hash"] for r in await cur.fetchall()}
 
     try:
         scored = []
         for case in cases:
-            row = {"name": case["name"]}
-            for side in ("candidate", "baseline"):
-                version_id = ev[f"{side}_version_id"]
-                row[side] = await _score(pool, models, lease, ev, eval_id, version_id, case)
+            row = Comparison(case["name"], bool(case["expected"].get("must_not_call")))
+            for trial in range(1, ev["trials"] + 1):
+                for side, scores in (("candidate", row.candidate), ("baseline", row.baseline)):
+                    version_id = ev[f"{side}_version_id"]
+                    key = cache_key(case, hashes[version_id], trial, lease.token_budget)
+                    scores.append(
+                        await _score(pool, models, lease, ev, eval_id, version_id, case, trial, key)
+                    )
             scored.append(row)
-        verdict = gate(scored)
+        verdict = gate(scored, ev["tolerance"])
     except LeaseLost:
         raise
     except Exception as exc:
@@ -157,6 +196,22 @@ async def execute_eval(pool: DbPool, models: ModelRouter, eval_id: str, lease: L
         )
 
 
+def cache_key(case: dict[str, Any], content_hash: str, trial: int, token_budget: int) -> str:
+    payload = [
+        SCORER,
+        content_hash,
+        case["id"],
+        case["input"],
+        case["expected"],
+        case["recorded_tools"],
+        trial,
+        token_budget,
+    ]
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
 async def _score(
     pool: DbPool,
     models: ModelRouter,
@@ -165,19 +220,56 @@ async def _score(
     eval_id: str,
     version_id: str,
     case: dict[str, Any],
+    trial: int,
+    key: str,
 ) -> Score:
     """The case's score on one version: recorded if an earlier attempt got that far."""
-    async with pool.connection() as conn:
+    position = (eval_id, case["id"], version_id, trial)
+    async with fenced(pool, lease) as conn:
         cur = await conn.execute(
             "SELECT score, detail FROM eval_results"
-            " WHERE eval_id = %s AND case_id = %s AND version_id = %s",
-            (eval_id, case["id"], version_id),
+            " WHERE eval_id = %s AND case_id = %s AND version_id = %s AND trial = %s",
+            position,
         )
-        done = await cur.fetchone()
-    if done is not None:
-        return Score(done["score"], done["detail"])
-
-    run_id = await _case_run(pool, lease, ev, eval_id, version_id, case)
+        if done := await cur.fetchone():
+            return Score(done["score"], done["detail"])
+        # Never replace an interrupted trial with somebody else's cached result.
+        cur = await conn.execute(
+            "SELECT id FROM runs WHERE eval_id=%s AND eval_case_id=%s"
+            " AND version_id=%s AND trial=%s",
+            position,
+        )
+        existing = await cur.fetchone()
+        if existing is None and ev["use_cache"]:
+            cur = await conn.execute(
+                """INSERT INTO eval_results
+                    (eval_id,case_id,version_id,trial,run_id,scorer,score,detail,cache_key,cached)
+                   SELECT %s,%s,%s,%s,r.run_id,r.scorer,r.score,r.detail,r.cache_key,true
+                   FROM eval_results r JOIN eval_runs e ON e.id=r.eval_id
+                   WHERE r.cache_key=%s AND NOT r.cached AND e.status='done'
+                     AND e.project_id=%s AND e.agent_id=%s
+                   ORDER BY e.finished_at DESC, e.id DESC LIMIT 1
+                   RETURNING score,detail""",
+                (*position, key, ev["project_id"], ev["agent_id"]),
+            )
+            if hit := await cur.fetchone():
+                return Score(hit["score"], hit["detail"])
+        if existing:
+            run_id = existing["id"]
+        else:
+            run_id = new_id("run")
+            await conn.execute(
+                "INSERT INTO runs (eval_id,eval_case_id,version_id,trial,id,project_id,agent_id,"
+                " input,created_by) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                (
+                    *position,
+                    run_id,
+                    ev["project_id"],
+                    ev["agent_id"],
+                    Jsonb(case["input"]),
+                    ev["created_by"],
+                ),
+            )
     await execute_run(pool, models, run_id, lease)
     async with pool.connection() as conn:
         cur = await conn.execute(
@@ -202,40 +294,8 @@ async def _score(
     score = score_case(case["expected"], run)
     async with fenced(pool, lease) as conn:
         await conn.execute(
-            "INSERT INTO eval_results (eval_id, case_id, version_id, run_id, scorer, score,"
-            " detail) VALUES (%s, %s, %s, %s, %s, %s, %s)",
-            (eval_id, case["id"], version_id, run_id, SCORER, score.value, Jsonb(score.detail)),
+            "INSERT INTO eval_results (eval_id, case_id, version_id, trial, run_id, scorer,"
+            " score, detail, cache_key) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            (*position, run_id, SCORER, score.value, Jsonb(score.detail), key),
         )
     return score
-
-
-async def _case_run(
-    pool: DbPool,
-    lease: Lease,
-    ev: dict[str, Any],
-    eval_id: str,
-    version_id: str,
-    case: dict[str, Any],
-) -> str:
-    """The run for this case on this version: the one an earlier attempt made, or a new one."""
-    async with fenced(pool, lease) as conn:
-        await conn.execute(
-            "INSERT INTO runs (id, project_id, agent_id, version_id, input, created_by,"
-            " eval_id, eval_case_id) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)"
-            " ON CONFLICT (eval_id, eval_case_id, version_id) DO NOTHING",
-            (
-                new_id("run"),
-                ev["project_id"],
-                ev["agent_id"],
-                version_id,
-                Jsonb(case["input"]),
-                ev["created_by"],
-                eval_id,
-                case["id"],
-            ),
-        )
-        cur = await conn.execute(
-            "SELECT id FROM runs WHERE eval_id = %s AND eval_case_id = %s AND version_id = %s",
-            (eval_id, case["id"], version_id),
-        )
-        return (await one(cur))["id"]

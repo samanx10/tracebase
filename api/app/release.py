@@ -48,6 +48,7 @@ class CaseCreate(BaseModel):
 
 
 class EvalCreate(BaseModel):
+    use_cache: bool = True
     candidate_version_id: str = Field(pattern=r"^ver_[0-9a-f]{12}$")
 
 
@@ -163,6 +164,7 @@ async def save_case(
             missing = set(body.must_call) - {row["tool"] for row in await cur.fetchall()}
             if missing:
                 raise _conflict("No successful recording for " + ", ".join(sorted(missing)))
+        await _lock_agent(conn, scope, agent_id)
         name = body.name or _case_name(run["input"]["ticket"])
         cur = await conn.execute(
             "INSERT INTO eval_cases (id, project_id, agent_id, name, input, expected,"
@@ -201,8 +203,9 @@ SELECT e.id, e.agent_id, e.status, e.verdict, e.reasons, e.case_count, e.error_m
        e.candidate_version_id, c.number AS candidate_version,
        e.baseline_version_id, b.number AS baseline_version,
        e.created_at, e.finished_at,
-       -- Promotable: passed, and the version it beat is still the live one.
-       (e.verdict = 'pass' AND a.live_version_id = e.baseline_version_id) AS promotable
+       e.trials, e.use_cache, e.tolerance::float8 AS tolerance,
+       (e.verdict = 'pass' AND a.live_version_id = e.baseline_version_id
+        AND e.trials = 3 AND suite_matches(e.id, a.id)) AS promotable
 FROM eval_runs e
 JOIN agents a ON a.id = e.agent_id
 JOIN agent_versions c ON c.id = e.candidate_version_id
@@ -216,23 +219,15 @@ async def start_eval(
 ) -> dict[str, str]:
     eval_id = new_id("evr")
     async with pool.connection() as conn, conn.transaction():
+        agent = await _lock_agent(conn, scope, agent_id)
         cur = await conn.execute(
-            "SELECT a.live_version_id, (SELECT count(*) FROM eval_cases c"
-            "  WHERE c.agent_id = a.id) AS cases,"
-            " EXISTS (SELECT 1 FROM agent_versions v WHERE v.id = %s AND v.agent_id = a.id)"
-            "  AS candidate_ok"
-            " FROM agents a WHERE a.project_id = %s AND a.id = %s",
-            (body.candidate_version_id, scope.project, agent_id),
+            "SELECT 1 FROM agent_versions WHERE id = %s AND agent_id = %s",
+            (body.candidate_version_id, agent_id),
         )
-        agent = await cur.fetchone()
-        if agent is None:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "Agent not found")
-        if not agent["candidate_ok"]:
+        if await cur.fetchone() is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Version not found for this agent")
         if body.candidate_version_id == agent["live_version_id"]:
             raise _conflict("That version is already live. Eval a new version against it.")
-        if agent["cases"] == 0:
-            raise _conflict("No cases yet. Save a run as a case first.")
         if scope.is_demo:
             # Serialize the count and insert even across different agents.
             await conn.execute(
@@ -249,7 +244,8 @@ async def start_eval(
                 )
         await conn.execute(
             "INSERT INTO eval_runs (id, project_id, agent_id, candidate_version_id,"
-            " baseline_version_id, created_by) VALUES (%s, %s, %s, %s, %s, %s)",
+            " baseline_version_id, created_by, use_cache, tolerance)"
+            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
             (
                 eval_id,
                 scope.project,
@@ -257,7 +253,21 @@ async def start_eval(
                 body.candidate_version_id,
                 agent["live_version_id"],
                 scope.user,
+                body.use_cache,
+                get_settings().gate_tolerance,
             ),
+        )
+        snapshot = await conn.execute(
+            "INSERT INTO eval_suite (eval_id, case_id, name, input, expected,"
+            " recorded_tools, created_at)"
+            " SELECT %s, id, name, input, expected, recorded_tools, created_at"
+            " FROM eval_cases WHERE agent_id = %s AND project_id = %s",
+            (eval_id, agent_id, scope.project),
+        )
+        if not snapshot.rowcount:
+            raise _conflict("No cases yet. Save a run as a case first.")
+        await conn.execute(
+            "UPDATE eval_runs SET case_count = %s WHERE id = %s", (snapshot.rowcount, eval_id)
         )
         await enqueue(conn, is_demo=scope.is_demo, eval_id=eval_id)
     return {"id": eval_id, "status": "queued"}
@@ -283,31 +293,42 @@ async def get_eval(eval_id: EvalId, scope: CurrentScope, pool: Pool) -> dict[str
         ev = await cur.fetchone()
         if ev is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Eval not found")
-        # One row per case, candidate and baseline side by side.
         cur = await conn.execute(
-            "SELECT c.id AS case_id, c.name, c.expected,"
-            " rc.score::float8 AS candidate_score, rc.detail AS candidate_detail,"
-            " rc.run_id AS candidate_run_id,"
-            " rb.score::float8 AS baseline_score, rb.detail AS baseline_detail,"
-            " rb.run_id AS baseline_run_id"
-            " FROM eval_cases c"
-            " LEFT JOIN eval_results rc ON rc.case_id = c.id AND rc.eval_id = %(e)s"
-            "  AND rc.version_id = %(cand)s"
-            " LEFT JOIN eval_results rb ON rb.case_id = c.id AND rb.eval_id = %(e)s"
-            "  AND rb.version_id = %(base)s"
-            " WHERE c.agent_id = %(agent)s AND (rc.eval_id IS NOT NULL OR rb.eval_id IS NOT NULL"
-            "  OR %(open)s)"
-            " ORDER BY c.created_at, c.id",
-            {
-                "e": eval_id,
-                "cand": ev["candidate_version_id"],
-                "base": ev["baseline_version_id"],
-                "agent": ev["agent_id"],
-                # While it runs, show every case (pending ones have no scores yet).
-                "open": ev["status"] in ("queued", "running"),
-            },
+            """SELECT s.case_id, s.name, s.expected, r.version_id, r.trial, r.cached,
+                      r.score::float8 AS score, r.detail, r.run_id
+               FROM eval_suite s LEFT JOIN eval_results r USING (eval_id,case_id)
+               WHERE s.eval_id = %s ORDER BY s.created_at, s.case_id, r.trial""",
+            (eval_id,),
         )
-        return {**ev, "results": await cur.fetchall()}
+        cases: dict[str, dict[str, Any]] = {}
+        for result in await cur.fetchall():
+            case_id = result.pop("case_id")
+            case = cases.setdefault(
+                case_id,
+                {
+                    "case_id": case_id,
+                    "name": result.pop("name"),
+                    "expected": result.pop("expected"),
+                    "candidate_trials": [],
+                    "baseline_trials": [],
+                },
+            )
+            version = result.pop("version_id")
+            if version:
+                side = "candidate" if version == ev["candidate_version_id"] else "baseline"
+                case[f"{side}_trials"].append(result)
+        for case in cases.values():
+            for side in ("candidate", "baseline"):
+                trials = case[f"{side}_trials"]
+                complete = len(trials) == ev["trials"]
+                case[f"{side}_score"] = (
+                    sum(t["score"] for t in trials) / len(trials) if complete else None
+                )
+                # Keep the original single-trace fields useful to older clients.
+                example = next((t for t in trials if not t["score"]), trials[0] if trials else {})
+                case[f"{side}_detail"] = example.get("detail")
+                case[f"{side}_run_id"] = example.get("run_id")
+        return {**ev, "results": list(cases.values())}
 
 
 # ---------------------------------------------------------------- F10: promote and roll back
@@ -321,7 +342,8 @@ async def promote(
     async with pool.connection() as conn, conn.transaction():
         agent = await _lock_agent(conn, scope, agent_id)
         cur = await conn.execute(
-            "SELECT candidate_version_id, baseline_version_id, status, verdict FROM eval_runs"
+            "SELECT candidate_version_id, baseline_version_id, status, verdict,"
+            " trials = 3 AND suite_matches(id, agent_id) AS current_suite FROM eval_runs"
             " WHERE id = %s AND agent_id = %s",
             (body.eval_id, agent_id),
         )
@@ -332,6 +354,8 @@ async def promote(
             raise _conflict("The eval hasn't finished.")
         if ev["verdict"] != "pass":
             raise _conflict("The gate failed. Fix the version and run the eval again.")
+        if not ev["current_suite"]:
+            raise _conflict("The suite or trial policy changed. Run the eval again.")
         if ev["baseline_version_id"] != agent["live_version_id"]:
             # Someone promoted something else since: this eval compared against an old live.
             raise _conflict("The live version changed since this eval. Run it again.")

@@ -48,7 +48,7 @@ def test_scoped_stream_notifies_and_reconnects_to_terminal_snapshot(client, call
     assert data == (
         {"status": "succeeded", "spans": 4, "finished": 4}
         if kind == "runs"
-        else {"status": "done", "scored": 6}
+        else {"status": "done", "scored": 18}
     )
     caller.act_as(project="prj_another")
     assert client.get(url).status_code == 404
