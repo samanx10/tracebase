@@ -11,10 +11,9 @@ from pydantic import BaseModel, Field, field_validator
 
 from app import sample_agent
 from app.config import get_settings
-from app.db import DbConn, one
+from app.db import DbConn, new_id, one
 from app.deps import CurrentScope, Pool, Scope
 from app.queue import enqueue
-from app.runtime.spans import new_id
 from app.tools import REGISTRY
 
 router = APIRouter(tags=["agents"])

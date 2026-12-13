@@ -23,12 +23,11 @@ import socket
 
 from app import queue
 from app.config import Settings, get_settings
-from app.db import DbPool, create_pool
+from app.db import DbPool, create_pool, new_id
 from app.queue import Lease, LeaseLost
 from app.runtime import agent, evals
 from app.runtime.fake_model import FakeModelClient
 from app.runtime.model import ModelClient, ModelRouter
-from app.runtime.spans import new_id
 
 log = logging.getLogger(__name__)
 

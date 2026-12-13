@@ -12,10 +12,9 @@ from pydantic import BaseModel, Field
 
 from app.agents import AgentId, VersionFields, content_hash
 from app.config import get_settings
-from app.db import DbConn, one
+from app.db import DbConn, new_id, one
 from app.deps import CurrentScope, Pool, Scope
 from app.queue import enqueue
-from app.runtime.spans import new_id
 
 router = APIRouter(tags=["release"])
 

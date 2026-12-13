@@ -31,7 +31,7 @@ from app.runtime.model import (
     UserMessage,
 )
 from app.runtime.pricing import cost_usd
-from app.runtime.spans import SpanWriter
+from app.runtime.spans import Span, SpanWriter
 from app.runtime.triage import SCHEMA_HINT, InvalidOutput, parse_triage
 from app.tools import REGISTRY, Tool, ToolArgsError
 
@@ -79,10 +79,11 @@ async def execute_run(pool: DbPool, models: ModelRouter, run_id: str, lease: Lea
         )
         remaining = lease.token_budget - (await one(cur))["used"]
 
-    spans = await SpanWriter.resume(pool, run_id)
-    await spans.abandon_open(keep=cp.root_span_id if cp else None)
+    spans = await SpanWriter.resume(pool, run_id, lease, cp.root_span_id if cp else None)
+    await spans.abandon_open(keep=spans.root_id)
     if cp is None:
         root = await spans.start(kind="agent", name="agent.run", input=claimed["input"])
+        spans.root_id = root
         cp = Checkpoint(root, messages=[UserMessage(f"Ticket:\n{claimed['input']['ticket']}")])
         async with fenced(pool, lease) as conn:
             await checkpoint.save(conn, run_id, cp)
@@ -180,7 +181,11 @@ async def _loop(
         pending = checkpoint.pending_calls(cp.messages)
         if pending:
             for index, call in pending:
-                result = await _run_tool(pool, lease, run_id, spans, cp, tools, index, call)
+                async with spans.span(
+                    kind="tool", name=f"tool.{call.name}", input=call.args
+                ) as span:
+                    result = await _run_tool(pool, lease, run_id, span, cp, tools, index, call)
+                    span.output = result.result
                 cp.messages.append(result)
             await save()
             continue
@@ -190,48 +195,41 @@ async def _loop(
                 "max_steps_exceeded", f"No valid answer within {version['max_steps']} steps"
             )
         cp.step += 1
-        llm = await spans.start(
-            kind="llm",
-            name="llm.generate",
-            parent_id=cp.root_span_id,
-            input={"step": cp.step, "messages": len(cp.messages)},
-        )
-        reservation = None
-        try:
-            reservation = await budget.reserve(pool, lease, model, remaining)
-            turn = await client.generate(
-                remaining_tokens=remaining,
-                model=model,
-                system=version["system_prompt"],
-                messages=cp.messages,
-                tools=specs,
-            )
-        except BudgetExceeded as exc:
-            await budget.settle(pool, lease, reservation, Decimal(0))
-            await spans.finish(llm, status="error", attrs={"model": model, "error": str(exc)})
-            return _failed("budget_exceeded", str(exc))
-        except ModelError as exc:
-            await spans.finish(llm, status="error", attrs={"model": model, "error": str(exc)[:300]})
-            return _failed("model_error", str(exc))
+        async with spans.span(
+            kind="llm", name="llm.generate", input={"step": cp.step, "messages": len(cp.messages)}
+        ) as llm:
+            llm.attrs = {"model": model, "step": cp.step}
+            reservation = None
+            try:
+                reservation = await budget.reserve(pool, lease, model, remaining)
+                turn = await client.generate(
+                    remaining_tokens=remaining,
+                    model=model,
+                    system=version["system_prompt"],
+                    messages=cp.messages,
+                    tools=specs,
+                )
+            except ModelError as exc:
+                llm.status = "error"
+                llm.attrs["error"] = str(exc)[:300]
+                if isinstance(exc, BudgetExceeded):
+                    await budget.settle(pool, lease, reservation, Decimal(0))
+                    return _failed("budget_exceeded", str(exc))
+                return _failed("model_error", str(exc))
 
-        cost = cost_usd(turn.model, turn.usage)
-        await spans.finish(
-            llm,
-            output={
+            llm.cost_usd = cost_usd(turn.model, turn.usage)
+            llm.output = {
                 "text": turn.text,
                 "tool_calls": [{"name": c.name, "args": c.args} for c in turn.tool_calls],
-            },
-            attrs={
-                "model": turn.model,
-                "step": cp.step,
-                "cached_input_tokens": turn.usage.cached_input_tokens,
-                "price_known": cost is not None,
-            },
-            input_tokens=turn.usage.input_tokens + turn.usage.cached_input_tokens,
-            output_tokens=turn.usage.output_tokens,
-            cost_usd=cost,
-        )
-        await budget.settle(pool, lease, reservation, cost)
+            }
+            llm.attrs.update(
+                model=turn.model,
+                cached_input_tokens=turn.usage.cached_input_tokens,
+                price_known=llm.cost_usd is not None,
+            )
+            llm.input_tokens = turn.usage.input_tokens + turn.usage.cached_input_tokens
+            llm.output_tokens = turn.usage.output_tokens
+        await budget.settle(pool, lease, reservation, llm.cost_usd)
         remaining -= (
             turn.usage.input_tokens + turn.usage.cached_input_tokens + turn.usage.output_tokens
         )
@@ -260,69 +258,43 @@ async def _run_tool(
     pool: DbPool,
     lease: Lease,
     run_id: str,
-    spans: SpanWriter,
+    span: Span,
     cp: Checkpoint,
     tools: dict[str, Tool],
     index: int,
     call: ToolCall,
 ) -> ToolResultMessage:
-    span = await spans.start(
-        kind="tool", name=f"tool.{call.name}", parent_id=cp.root_span_id, input=call.args
-    )
     tool = tools.get(call.name)
+    span.status = "error"
     if tool is None:
-        # The model asked for a tool this version doesn't have. Tell it, don't crash.
-        result: dict[str, Any] = {"error": "tool_not_available", "tool": call.name}
-        await spans.finish(span, status="error", output=result)
-        return ToolResultMessage(call, result)
+        return ToolResultMessage(call, {"error": "tool_not_available", "tool": call.name})
     decision = decide(tool)
-    attrs: dict[str, Any] = dict(decision.attrs(tool))
+    span.attrs.update(decision.attrs(tool))
     if not decision.allowed:
-        result = {"error": "not_approved", "tool": call.name}
-        await spans.finish(span, status="error", output=result, attrs=attrs)
-        return ToolResultMessage(call, result)
+        return ToolResultMessage(call, {"error": "not_approved", "tool": call.name})
 
     prior = await executions.begin(pool, lease, run_id, cp.step, index, call)
     if prior.state == "done" and prior.result is not None:
-        attrs["replayed"] = True
-        status = "ok" if prior.ok else "error"
-        await spans.finish(span, status=status, output=prior.result, attrs=attrs)
+        span.attrs["replayed"] = True
+        span.status = "ok" if prior.ok else "error"
         return ToolResultMessage(call, prior.result)
     if prior.state == "unknown":
-        attrs["outcome_unknown"] = True
-        if tool.risk == "high":
-            result = {
-                "error": "outcome_unknown",
-                "tool": call.name,
-                "message": "The worker stopped while this call was running. It was not"
-                " retried; check its effect before calling it again.",
-            }
-            return await _record(pool, lease, run_id, spans, cp, span, index, call, result, attrs)
-
-    try:
-        result = tool.run(call.args)
-        ok = True
-    except ToolArgsError as exc:
-        result, ok = {"error": "invalid_args", "details": exc.errors}, False
-    except Exception as exc:
-        log.exception("tool %s failed", call.name)
-        result, ok = {"error": "tool_failed", "message": type(exc).__name__}, False
-    return await _record(pool, lease, run_id, spans, cp, span, index, call, result, attrs, ok)
-
-
-async def _record(
-    pool: DbPool,
-    lease: Lease,
-    run_id: str,
-    spans: SpanWriter,
-    cp: Checkpoint,
-    span: str,
-    index: int,
-    call: ToolCall,
-    result: dict[str, Any],
-    attrs: dict[str, Any],
-    ok: bool = False,
-) -> ToolResultMessage:
-    await executions.finish(pool, lease, run_id, cp.step, index, result, ok)
-    await spans.finish(span, status="ok" if ok else "error", output=result, attrs=attrs)
+        span.attrs["outcome_unknown"] = True
+    if prior.state == "unknown" and tool.risk == "high":
+        result = {
+            "error": "outcome_unknown",
+            "tool": call.name,
+            "message": "The worker stopped while this call was running. It was not"
+            " retried; check its effect before calling it again.",
+        }
+    else:
+        try:
+            result = tool.run(call.args)
+            span.status = "ok"
+        except ToolArgsError as exc:
+            result = {"error": "invalid_args", "details": exc.errors}
+        except Exception as exc:
+            log.exception("tool %s failed", call.name)
+            result = {"error": "tool_failed", "message": type(exc).__name__}
+    await executions.finish(pool, lease, run_id, cp.step, index, result, span.status == "ok")
     return ToolResultMessage(call, result)

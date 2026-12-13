@@ -19,8 +19,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 
 from app.config import get_settings
-from app.db import DbConn, DbPool
-from app.runtime.spans import new_id
+from app.db import DbConn, DbPool, new_id
 
 
 class LeaseLost(Exception):

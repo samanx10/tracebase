@@ -18,6 +18,7 @@ from app.queue import LeaseLost
 from app.runtime import agent
 from app.runtime.fake_model import FakeModelClient
 from app.runtime.model import Message, ModelRouter, ModelTurn, ToolCall, ToolSpec, Usage
+from app.runtime.spans import SpanWriter
 from app.tools import REGISTRY, Tool, _spec
 from tests.conftest import drain
 from tests.test_release_api import BETTER_PROMPT, new_version, setup
@@ -168,6 +169,7 @@ def test_a_crashed_run_resumes_and_finished_tools_are_not_rerun(
     assert [s["kind"] for s in spans].count("agent") == 1
     root = spans[0]
     assert root["status"] == "ok" and root["attrs"]["attempt"] == 2
+    assert all(s["parent_id"] == root["id"] for s in spans[1:])
     lost = [s for s in spans if s["attrs"].get("error") == "worker_lost"]
     assert [s["name"] for s in lost] == ["tool.flaky"]
     replayed = [s for s in spans if s["attrs"].get("replayed")]
@@ -271,6 +273,7 @@ def test_a_worker_that_lost_its_lease_cannot_write(client):
     run_id = start(client, load_sample(client)["id"])
     pool = client.app.state.pool
     stale = client.portal.call(lambda: queue.claim(pool, owner="a", lease_seconds=30))
+    writer = client.portal.call(SpanWriter.resume, pool, run_id, stale, None)
     expire_leases(client)
     fresh = client.portal.call(lambda: queue.claim(pool, owner="b", lease_seconds=30))
     assert stale.job_id == fresh.job_id and stale.token != fresh.token
@@ -282,7 +285,15 @@ def test_a_worker_that_lost_its_lease_cannot_write(client):
     assert client.get(f"/runs/{run_id}").json()["status"] == "queued"
 
     client.portal.call(worker.process, pool, client.app.state.models, fresh)
-    assert client.get(f"/runs/{run_id}").json()["status"] == "succeeded"
+    result = client.get(f"/runs/{run_id}").json()
+    assert result["status"] == "succeeded"
+    with pytest.raises(LeaseLost):
+        client.portal.call(writer.finish, result["spans"][0]["id"])
+    with pytest.raises(LeaseLost):
+        client.portal.call(lambda: writer.start(kind="tool", name="stale"))
+    with pytest.raises(LeaseLost):
+        client.portal.call(writer.abandon_open)
+    assert client.get(f"/runs/{run_id}").json()["spans"] == result["spans"]
 
 
 def test_concurrent_claims_never_share_a_job(client):
@@ -359,3 +370,41 @@ def test_shutdown_hands_in_flight_jobs_back(client):
     assert drain(client) == 1
     result = client.get(f"/runs/{run_id}").json()
     assert result["status"] == "succeeded" and result["spans"][0]["attrs"]["attempt"] == 1
+
+
+def test_gather_preserves_nested_parents_and_restores_context_after_errors(client):
+    pool = client.app.state.pool
+    rid = start(client, load_sample(client)["id"])
+
+    async def scenario():
+        lease = await queue.claim(pool, owner="trace", lease_seconds=30)
+        assert lease
+        writer = await SpanWriter.resume(pool, rid, lease, None)
+        barrier = asyncio.Barrier(2)
+
+        async def branch(name: str):
+            async with writer.span(kind="tool", name=name):
+                await barrier.wait()
+                async with writer.span(kind="llm", name=f"{name}.child") as child:
+                    child.output = {"branch": name}
+
+        async with writer.span(kind="agent", name="root"):
+            await asyncio.gather(branch("left"), branch("right"))
+            with pytest.raises(ValueError):
+                async with writer.span(kind="tool", name="failed"):
+                    raise ValueError("private diagnostic")
+            async with writer.span(kind="tool", name="after"):
+                pass
+
+    client.portal.call(scenario)
+    spans = client.get(f"/runs/{rid}").json()["spans"]
+    assert [s["seq"] for s in spans] == list(range(7))
+    by_name = {s["name"]: s for s in spans}
+    for name in ("left", "right", "failed", "after"):
+        assert by_name[name]["parent_id"] == by_name["root"]["id"]
+    for name in ("left", "right"):
+        child = by_name[f"{name}.child"]
+        assert child["parent_id"] == by_name[name]["id"]
+        assert child["output"] == {"branch": name}
+    assert by_name["failed"]["status"] == "error"
+    assert by_name["failed"]["attrs"] == {"error": "ValueError"}

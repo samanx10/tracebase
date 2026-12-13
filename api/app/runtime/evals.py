@@ -21,11 +21,10 @@ from typing import Any
 
 from psycopg.types.json import Jsonb
 
-from app.db import DbPool, one
+from app.db import DbPool, new_id, one
 from app.queue import Lease, LeaseLost, fenced
 from app.runtime.agent import execute_run
 from app.runtime.model import ModelRouter
-from app.runtime.spans import new_id
 
 log = logging.getLogger(__name__)
 

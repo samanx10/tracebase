@@ -4,6 +4,8 @@ Opened by the app's lifespan and handed to request handlers through a dependency
 so tests can point the whole app at a throwaway database.
 """
 
+import secrets
+
 from psycopg import AsyncConnection, AsyncCursor
 from psycopg.rows import DictRow, dict_row
 from psycopg_pool import AsyncConnectionPool
@@ -32,3 +34,7 @@ async def one(cur: AsyncCursor[DictRow]) -> DictRow:
     if row is None:
         raise LookupError("query returned no row")
     return row
+
+
+def new_id(prefix: str) -> str:
+    return f"{prefix}_{secrets.token_hex(6)}"
