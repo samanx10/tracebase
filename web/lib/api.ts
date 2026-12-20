@@ -23,7 +23,11 @@ export function apiPost<T>(path: string, body?: unknown): Promise<ApiResult<T>> 
   return request<T>("POST", path, body);
 }
 
-async function request<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<ApiResult<T>> {
+export function apiDelete(path: string): Promise<ApiResult<void>> {
+  return request<void>("DELETE", path);
+}
+
+async function request<T>(method: "GET" | "POST" | "DELETE", path: string, body?: unknown): Promise<ApiResult<T>> {
   let token: string;
   try {
     ({ token } = await auth.api.getToken({ headers: await headers() }));
@@ -45,7 +49,7 @@ async function request<T>(method: "GET" | "POST", path: string, body?: unknown):
     if (!res.ok) {
       return { ok: false, status: res.status, error: await errorDetail(res) };
     }
-    return { ok: true, data: (await res.json()) as T };
+    return { ok: true, data: (res.status === 204 ? undefined : await res.json()) as T };
   } catch (err) {
     const reason = err instanceof Error && err.name === "TimeoutError" ? "timed out" : "unreachable";
     return { ok: false, status: null, error: `API ${reason}` };

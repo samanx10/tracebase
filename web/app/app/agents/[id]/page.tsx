@@ -4,6 +4,8 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { Suspense } from "react";
 
+import { removeCase } from "@/app/app/release-actions";
+import { ActionButton } from "@/components/app/ActionButton";
 import { EmptyState, PageHeader, Section } from "@/components/app/PageParts";
 import { EvalStatus, LiveStatus } from "@/components/app/StatusBadge";
 import { VersionComparison } from "@/components/app/VersionComparison";
@@ -145,6 +147,17 @@ async function Agent({ params }: Pick<PageProps<"/app/agents/[id]">, "params">) 
                 ) : (
                   <span className="text-xs text-muted">Seeded</span>
                 )}
+                <details className="min-w-0 @xl:col-span-3">
+                  <summary className="w-fit cursor-pointer text-xs text-muted hover:text-fg">Remove case</summary>
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-3 rounded-sm border border-line p-3">
+                    <p className="max-w-xl text-xs text-muted">
+                      Remove this case from future evals? Existing eval evidence stays available.
+                      Passing evals containing this case will require a new evaluation before promotion.
+                    </p>
+                    <ActionButton action={removeCase} fields={{ agentId: agent.id, caseId: c.id }}
+                      label="Confirm removal" pendingLabel="Removing…" variant="danger" />
+                  </div>
+                </details>
               </li>
             ))}
           </ul>

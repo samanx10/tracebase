@@ -91,7 +91,7 @@ sidebar list markup. A login logo accessible-name mismatch was also corrected.
 TB-060 now formats FastAPI validation arrays into field-specific messages, capped
 at three issues, without exposing submitted input. Two parser tests cover valid,
 malformed and oversized issue arrays. Web tests now total 23. The step-limit
-addition brings API tests to 150. Current audit changes remain local commits.
+addition brings API tests to 150. Audit changes through f0f9563 are pushed. Subsequent case-maintenance and deadline commits are local.
 
 Audit browser evidence is local at
 /Users/samanpandey/.codex/visualizations/2026/12/13/01a26daa-353d-72e2-9e73-649a9bb3437b/audit-demo/report.md.
@@ -104,3 +104,61 @@ Final login browser scans passed axe with no overflow at 375 and 1440. The initi
 accessible-name finding is resolved. All final scanned surfaces have no remaining
 non-exempt axe findings. Shared demo rows were retained, and no production changes
 or Conduit/Gemini validation were performed.
+
+## Current case-maintenance audit batch
+
+The three audit commits through f0f9563 are pushed to origin/main. TB-008 is addressed with scoped case removal and stale-source rejection in commit 0cd866d. Removal
+locks the agent, deletes only its active case, and preserves frozen evaluation
+snapshots and trial traces. Prior passing evaluations become stale. Saves from
+runs made on an older live version return 409. The dashboard uses an explicit
+confirmation before removal. No production data or schema was changed.
+
+Case-maintenance verification passed 25 focused API tests. Browser QA confirmed
+that opening the removal confirmation keeps all three cases, explicit confirmation
+removes only the chosen case, and the remaining two persist after reload. Four
+axe scans at 375 and 1440 passed with no console errors or overflow. Evidence is
+local under the visualization workspace audit-cases directory.
+
+A provider-independent model-call deadline is verified with blocked offline models. It wraps the
+entire asynchronous generate operation, including token counting and streaming,
+with MODEL_CALL_TIMEOUT_SECONDS (default 120). Timeout ends a run with model_timeout
+and interrupts an eval without a verdict. No paid-provider validation is involved.
+Ambiguous timeouts keep their monetary reservation. Returned usage counters still
+cannot reconstruct tokens consumed before a worker crash or interrupted stream.
+
+Final API suite passed 154 tests. Deadline regression tests verified cancellation
+and terminal job state for both runs and evals. The default is 120 seconds and
+MODEL_CALL_TIMEOUT_SECONDS accepts values greater than zero up to 3600. This is
+a call deadline, not a whole-job or tool deadline. Provider retry semantics remain
+open. The sample-loading action now refreshes the shared layout. A final Chrome
+check verified that IT triage appears in the sidebar immediately after loading
+the sample, with no stale No agents yet message. Evidence is in audit-cases/sidebar.cjs
+and sample-sidebar-final.png under the local visualization workspace.
+
+## Interrupted paid-call accounting work
+
+Paid calls now persist reserved_tokens on their model span before dispatch.
+Recovery charges uncertain spans against the remaining run allowance. Recorded
+usage stays actual returned usage, and cost becomes unknown if any paid call has
+no confirmed outcome. Fake models retain offline crash recovery without a paid
+reservation. This deliberately favors the run limit over automatically issuing
+another potentially billed call after an ambiguous failure. Verification passed 31 focused budget, durability and deadline tests with scripted
+paid adapters and no external model calls. Historical spans without reservation
+metadata cannot retrospectively enforce this allowance.
+
+One-use promotion evidence for TB-025 passed release regression tests. Eval responses expose
+promotion_used, and the locked promotion path rejects an eval already referenced
+by promotion history. Rollback no longer makes the old eval promotable again.
+A fresh eval is allowed, using the existing cache policy. This does not invalidate
+all cached trials or permanently ban the rolled-back version.
+
+The complete API suite passed 157 tests after uncertain usage accounting and
+single-use promotion changes. Ruff, formatting, Pyright and web lint/types passed.
+STATUS now describes offline calibration as deterministic release-logic validation;
+live false-failure calibration remains deferred. No tolerance was changed.
+
+The final offline browser flow created a version, evaluated it, promoted it,
+rolled it back and reopened the original eval. The page explained that its
+evidence was already used and exposed no Promote action. Axe and overflow checks
+passed at 375 and 1440 with no page errors. Local evidence is under
+/Users/samanpandey/.codex/visualizations/2026/12/13/01a26daa-353d-72e2-9e73-649a9bb3437b/audit-promotion.

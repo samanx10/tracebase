@@ -33,6 +33,7 @@ class Settings(BaseSettings):
     google_cloud_project: str | None = None
     google_cloud_location: str = "global"
 
+    model_call_timeout_seconds: float = Field(default=120.0, gt=0, le=3600)
     run_token_budget: int = Field(default=32768, gt=0, le=200000)
     demo_daily_budget_usd: Decimal = Field(default=Decimal("1.00"), ge=0)
 

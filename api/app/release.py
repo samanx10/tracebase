@@ -135,6 +135,24 @@ async def list_cases(agent_id: AgentId, scope: CurrentScope, pool: Pool) -> dict
         return {"cases": await cur.fetchall()}
 
 
+@router.delete("/agents/{agent_id}/cases/{case_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def remove_case(
+    agent_id: AgentId,
+    case_id: Annotated[str, Path(pattern=r"^case_[0-9a-f]{12}$")],
+    scope: CurrentScope,
+    pool: Pool,
+) -> None:
+    """Remove a case from future suites. Frozen evaluations retain their evidence."""
+    async with pool.connection() as conn:
+        await _lock_agent(conn, scope, agent_id)
+        cur = await conn.execute(
+            "DELETE FROM eval_cases WHERE id=%s AND agent_id=%s AND project_id=%s",
+            (case_id, agent_id, scope.project),
+        )
+        if not cur.rowcount:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Case not found")
+
+
 @router.post("/agents/{agent_id}/cases", status_code=status.HTTP_201_CREATED)
 async def save_case(
     agent_id: AgentId, body: CaseCreate, scope: CurrentScope, pool: Pool
@@ -145,8 +163,10 @@ async def save_case(
     saving a wrong answer is how a bug becomes a test.
     """
     async with pool.connection() as conn:
+        agent = await _lock_agent(conn, scope, agent_id)
         cur = await conn.execute(
-            "SELECT id, input, eval_id, status FROM runs WHERE project_id = %s AND id = %s"
+            "SELECT id, input, eval_id, status, version_id FROM runs"
+            " WHERE project_id = %s AND id = %s"
             " AND agent_id = %s",
             (scope.project, body.run_id, agent_id),
         )
@@ -164,7 +184,10 @@ async def save_case(
             missing = set(body.must_call) - {row["tool"] for row in await cur.fetchall()}
             if missing:
                 raise _conflict("No successful recording for " + ", ".join(sorted(missing)))
-        await _lock_agent(conn, scope, agent_id)
+        if run["version_id"] != agent["live_version_id"]:
+            raise _conflict(
+                "This run used an older version. Run the current live version before saving a case."
+            )
         name = body.name or _case_name(run["input"]["ticket"])
         cur = await conn.execute(
             "INSERT INTO eval_cases (id, project_id, agent_id, name, input, expected,"
@@ -205,8 +228,10 @@ SELECT e.id, e.agent_id, e.status, e.verdict, e.reasons, e.case_count, e.error_m
        e.created_at, e.finished_at,
        e.trials, e.use_cache, e.tolerance::float8 AS tolerance,
        a.live_version_id = e.candidate_version_id AS candidate_is_live,
+       EXISTS (SELECT FROM promotions p WHERE p.eval_id=e.id) AS promotion_used,
        (e.verdict = 'pass' AND a.live_version_id = e.baseline_version_id
-        AND e.trials = 3 AND suite_matches(e.id, a.id)) AS promotable
+        AND e.trials = 3 AND suite_matches(e.id, a.id)
+        AND NOT EXISTS (SELECT FROM promotions p WHERE p.eval_id=e.id)) AS promotable
 FROM eval_runs e
 JOIN agents a ON a.id = e.agent_id
 JOIN agent_versions c ON c.id = e.candidate_version_id
@@ -344,7 +369,9 @@ async def promote(
         agent = await _lock_agent(conn, scope, agent_id)
         cur = await conn.execute(
             "SELECT candidate_version_id, baseline_version_id, status, verdict,"
-            " trials = 3 AND suite_matches(id, agent_id) AS current_suite FROM eval_runs"
+            " trials = 3 AND suite_matches(id, agent_id) AS current_suite,"
+            " EXISTS (SELECT FROM promotions p WHERE p.eval_id=eval_runs.id) AS promotion_used"
+            " FROM eval_runs"
             " WHERE id = %s AND agent_id = %s",
             (body.eval_id, agent_id),
         )
@@ -355,6 +382,8 @@ async def promote(
             raise _conflict("The eval hasn't finished.")
         if ev["verdict"] != "pass":
             raise _conflict("The gate failed. Fix the version and run the eval again.")
+        if ev["promotion_used"]:
+            raise _conflict("This eval was already used for promotion. Run a new evaluation.")
         if not ev["current_suite"]:
             raise _conflict("The suite or trial policy changed. Run the eval again.")
         if ev["baseline_version_id"] != agent["live_version_id"]:

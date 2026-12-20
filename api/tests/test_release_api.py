@@ -419,3 +419,24 @@ def test_removing_runbook_instruction_regresses_even_with_correct_categories(cli
             "category_match": True,
             "must_call": False,
         }
+
+
+def test_used_eval_cannot_promote_again_after_rollback(client):
+    agent = setup(client)
+    aid = agent["id"]
+    candidate = new_version(client, aid, BETTER_PROMPT)
+    evaluation = eval_of(client, aid, candidate["id"])
+    assert not evaluation["promotion_used"] and evaluation["promotable"]
+    promote_url = f"/agents/{aid}/promote"
+    body = {"eval_id": evaluation["id"]}
+    assert client.post(promote_url, json=body).is_success
+    assert client.post(f"/agents/{aid}/rollback").is_success
+    old = client.get(f"/evals/{evaluation['id']}").json()
+    assert old["promotion_used"] and not old["promotable"]
+    rejected = client.post(promote_url, json=body)
+    assert rejected.status_code == 409 and "already used" in rejected.json()["detail"]
+    summary = client.get(f"/agents/{aid}/evals").json()["evals"][0]
+    assert summary["promotion_used"] and not summary["promotable"]
+    fresh = eval_of(client, aid, candidate["id"])
+    assert fresh["promotable"] and not fresh["promotion_used"]
+    assert client.post(promote_url, json={"eval_id": fresh["id"]}).is_success

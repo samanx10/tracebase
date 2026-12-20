@@ -295,7 +295,7 @@ async def _score(
             run.update(await one(cur))
     if run["error_code"] == "budget_exceeded":
         raise RuntimeError("Evaluation stopped because a run exceeded its budget")
-    if run["error_code"] in {"model_error", "model_unavailable", "internal_error"}:
+    if run["error_code"] in {"model_error", "model_unavailable", "internal_error", "model_timeout"}:
         raise RuntimeError(f"Evaluation interrupted by {run['error_code']}")
     score = score_case(case["expected"], run)
     async with fenced(pool, lease) as conn:

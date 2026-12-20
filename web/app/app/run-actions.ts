@@ -13,6 +13,7 @@ export async function loadSampleAgent(): Promise<void> {
   await requireUser("/app");
   const result = await apiPost<Agent>("/agents/sample");
   // On failure, /app shows the API state itself; nothing to add here.
+  if (result.ok) revalidatePath("/app", "layout");
   redirect(result.ok ? "/app" : "/app?error=sample");
 }
 

@@ -56,6 +56,7 @@ export type EvalSummary = {
   finished_at: string | null;
   promotable: boolean;
   candidate_is_live: boolean;
+  promotion_used: boolean;
   trials: number;
   use_cache: boolean;
   tolerance: number;

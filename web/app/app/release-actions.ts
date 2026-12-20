@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
-import { apiPost } from "@/lib/api";
+import { apiDelete, apiPost } from "@/lib/api";
 import { CATEGORIES, type Category } from "@/lib/release";
 import { requireUser } from "@/lib/session";
 
@@ -111,5 +111,19 @@ export async function rollback(_prev: ActionState, form: FormData): Promise<Acti
   if (!result.ok) return { error: result.error };
   revalidatePath("/app", "layout");
   revalidatePath(`/app/agents/${agentId}`);
+  return { error: null, done: true };
+}
+
+
+export async function removeCase(_prev: ActionState, form: FormData): Promise<ActionState> {
+  const agentId = field(form, "agentId");
+  const caseId = field(form, "caseId");
+  await requireUser(`/app/agents/${agentId}`);
+  if (!AGENT_ID.test(agentId) || !/^case_[0-9a-f]{12}$/.test(caseId)) return { error: "Unknown case." };
+  const result = await apiDelete(`/agents/${agentId}/cases/${caseId}`);
+  if (!result.ok) return { error: result.error };
+  revalidatePath(`/app/agents/${agentId}`);
+  revalidatePath("/app/runs", "layout");
+  revalidatePath("/app/evals", "layout");
   return { error: null, done: true };
 }

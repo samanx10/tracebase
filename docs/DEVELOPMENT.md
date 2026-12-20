@@ -285,3 +285,42 @@ remain pending.
 Transient connection errors and pool timeouts propagate to worker retry/backoff.
 Completed checkpoints and tool records survive recovery. Exhausted jobs retain
 recorded usage and close unfinished eval child runs and their spans.
+
+
+## Maintaining evaluation cases
+
+Remove a case from the agent page using Remove case and Confirm removal. The API
+also accepts DELETE /agents/{agent_id}/cases/{case_id}. Historical frozen eval
+evidence stays available, but previous passing evaluations containing the removed
+case become stale. Run a new evaluation before promotion. Saving a run from an
+older live version returns 409. Re-run the ticket on the current version instead.
+
+## Model-call deadline
+
+MODEL_CALL_TIMEOUT_SECONDS bounds the complete asynchronous generation operation,
+including token counting and stream collection. Default 120, permitted range
+greater than zero up to 3600 seconds. Timeout cancels generation and fails a run
+with model_timeout. Evaluation timeouts interrupt the eval without a verdict.
+Ambiguous paid calls retain their budget reservation. No automatic provider retry
+is implied, and tool calls have no separate deadline. Live Gemini validation is
+still pending.
+
+
+## Unknown usage after interruption
+
+Before a paid generation call, the remaining token allowance is persisted on its
+span as reserved_tokens. A worker that resumes an interrupted call treats that
+allowance as consumed because the actual usage was never confirmed. This can end
+the run as budget_exceeded even when monetary budget remains. Returned token
+counters remain confirmed usage, and aggregate cost is unknown when a paid call
+has no confirmed outcome. Fake models keep offline recovery without this paid
+reservation. Historical spans without reservation metadata cannot be reconstructed.
+
+
+## Promotion evidence after rollback
+
+A passing evaluation can justify one promotion. Eval responses expose
+promotion_used and keep promotable false after that promotion is rolled back.
+The locked promotion endpoint returns 409 for reuse. Run a new evaluation before
+promoting again. Its trials follow the configured cache policy; use the uncached
+rerun action for fresh evidence. Rollback does not permanently ban a version.

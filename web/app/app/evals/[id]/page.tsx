@@ -124,7 +124,9 @@ async function Eval({ params }: Pick<PageProps<"/app/evals/[id]">, "params">) {
                 <p className="mt-4 border-t border-line pt-4 text-sm text-muted">
                   {ev.candidate_is_live
                     ? "This candidate is already live."
-                    : "The live version, cases or trial policy changed. Run a new evaluation before promoting."}
+                    : ev.promotion_used
+                      ? "This eval was already used for promotion. Run a new evaluation before promoting again."
+                      : "The live version, cases or trial policy changed. Run a new evaluation before promoting."}
                 </p>
               ) : null}
             </CardContent>

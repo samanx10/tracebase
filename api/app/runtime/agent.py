@@ -9,6 +9,7 @@ closed as `worker_lost`. Run totals are summed from the spans at the end, so a m
 call that was billed before a crash still counts.
 """
 
+import asyncio
 import logging
 from dataclasses import dataclass
 from decimal import Decimal
@@ -19,6 +20,7 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import PoolTimeout
 from pydantic import ValidationError
 
+from app.config import get_settings
 from app.db import DbPool, one
 from app.queue import Lease, LeaseLost, fenced
 from app.runtime import budget, checkpoint, executions
@@ -85,8 +87,9 @@ async def execute_run(pool: DbPool, models: ModelRouter, run_id: str, lease: Lea
         cp = await checkpoint.load(conn, run_id)
         # A worker may have persisted usage before it could checkpoint the turn.
         cur = await conn.execute(
-            "SELECT coalesce(sum(input_tokens + output_tokens), 0) AS used FROM spans"
-            " WHERE run_id = %s AND kind = 'llm' AND status = 'ok'",
+            "SELECT coalesce(sum(CASE WHEN status='ok' THEN input_tokens + output_tokens"
+            " ELSE coalesce((attrs->>'reserved_tokens')::int,0) END),0) AS used FROM spans"
+            " WHERE run_id = %s AND kind = 'llm'",
             (run_id,),
         )
         remaining = lease.token_budget - (await one(cur))["used"]
@@ -240,12 +243,27 @@ async def _loop(
             reservation = None
             try:
                 reservation = await budget.reserve(pool, lease, model, remaining)
-                turn = await client.generate(
-                    remaining_tokens=remaining,
-                    model=model,
-                    system=version["system_prompt"],
-                    messages=cp.messages,
-                    tools=specs,
+                if not model.startswith("fake-"):
+                    # Persist before dispatch so a lost worker cannot restore unknown usage.
+                    llm.attrs["reserved_tokens"] = remaining
+                    async with fenced(pool, lease) as conn:
+                        await conn.execute(
+                            "UPDATE spans SET attrs=attrs || %s WHERE id=%s AND run_id=%s",
+                            (Jsonb(llm.attrs), llm.id, run_id),
+                        )
+                async with asyncio.timeout(get_settings().model_call_timeout_seconds):
+                    turn = await client.generate(
+                        remaining_tokens=remaining,
+                        model=model,
+                        system=version["system_prompt"],
+                        messages=cp.messages,
+                        tools=specs,
+                    )
+            except TimeoutError:
+                llm.status = "error"
+                llm.attrs["error"] = "model_timeout"
+                return _failed(
+                    "model_timeout", "The model call exceeded its deadline. Try again later."
                 )
             except ModelError as exc:
                 llm.status = "error"

@@ -7,12 +7,18 @@ Source findings are in the local docs/AUDIT.md review against 07ebb1d. This ledg
 | TB-001 | Fixed locally | All paid callers now reserve against the existing shared daily ceiling. Unpriced models fail before dispatch. Tests cover signed-in and demo callers at zero budget, plus concurrent reservations. Existing setting DEMO_DAILY_BUDGET_USD and demo_spend ledger are retained for compatibility. |
 | TB-002, TB-010 | Fixed locally | Signal-aware server entrypoint stops claims, wakes progress streams and hands blocked jobs back. Real HTTP stream regression verifies shutdown within five seconds and a queued job with no consumed attempt. Docker uses the same entrypoint. Cloud Run validation remains pending. |
 | TB-003, TB-004 | Fixed locally | OperationalError, InterfaceError and PoolTimeout reach worker retry/backoff from both run and eval execution. Checkpoint fault tests verify recovery without repeated completed tool calls. |
+| TB-006 | Fixed locally | MODEL_CALL_TIMEOUT_SECONDS bounds the complete asynchronous model operation. Blocked-model tests verify cancellation, terminal model_timeout and eval interruption without a verdict. No live provider calls were made. |
+| TB-016 | Partially fixed | Stalled model generation is bounded. There is no separate whole-job deadline for arbitrary tools or infrastructure stalls. |
+| TB-008 | Fixed locally | Scoped case deletion retains frozen snapshots and traces, stales prior passing gates and excludes the case from future suites. Saving a run from an older live version returns 409. Agent locking serializes removal and saves with promotion. API and browser tests verify removal confirmation and persistence. |
 | TB-009 | Partially fixed | Database failures retry. Provider failures and interrupted-trial recovery after provider failures remain open. |
 | TB-011, TB-014 | Fixed locally | Root ignore rule covers deploy/gcp/.db-password. File is absent from the current tracked index. This does not establish whether any historical credential needs rotation. |
 | TB-012, TB-013 | Fixed locally | Anonymous API projects derive from the verified subject. Cross-identity read and mutation tests pass. Existing shared demo rows are retained but no longer visible to anonymous identities. |
 | TB-031 | Fixed locally | Removed unsupported nightly-reset claims. Retention behavior remains unchanged. |
 | TB-034 | Fixed locally | Onboarding sample button invokes the existing load-sample server action. |
 | TB-015 | Fixed locally | Exhausted eval jobs and fatal eval handlers close unfinished child runs and open spans within the fenced transaction. Exhaustion tests cover run and eval state. |
+| TB-019 | Fixed for newly dispatched paid calls | Persisted token allowance prevents interrupted paid calls from receiving another full allowance. Confirmed usage remains actual usage and uncertain paid cost stays unknown. Offline fake calls retain crash recovery. Existing historical spans without reservation metadata cannot be reconstructed. |
+| TB-025 | Fixed locally | Promotion evidence is single-use. Used evals stay non-promotable after rollback, and the locked API path rejects reuse. A new evaluation can still promote. No migration was required. |
+| TB-026 | Claim corrected, live calibration deferred | STATUS now describes deterministic offline comparisons as release-logic checks, not a measured false-failure rate for sampling providers. Zero tolerance remains uncalibrated for live models. |
 | TB-020 | Fixed locally | Tool requests on the last model step fail before tool execution or approval. Invalid final output retains invalid_output. Tests cover low-risk and high-risk tools and final invalid JSON. |
 | TB-017 | Fixed locally | Normal completion and give-up share span-based usage totals. Exhaustion tests verify recorded tokens and known cost persist. |
 | TB-032 | Fixed in 20302c3 | Version submissions normalize browser line endings. Unchanged version rejected in browser verification. |
@@ -21,7 +27,7 @@ Source findings are in the local docs/AUDIT.md review against 07ebb1d. This ledg
 | TB-060 | Fixed locally | FastAPI validation arrays retain field-specific messages, bounded to three issues and excluding submitted values. Parser regression tests pass. |
 | TB-062 | Fixed in 20302c3 | Run details expose saved_case_id and replace the save form after reload. |
 
-Next priorities are model-call deadlines and retries (TB-005/TB-006/TB-016/TB-018), and case maintenance/replay policy (TB-007/TB-008). Check remaining findings individually against current code before implementing them. Conduit integration and real Gemini validation remain deferred.
+Next priorities are provider retries (TB-005/TB-018 and remaining TB-009), unknown-usage accounting (TB-019), whole-job deadlines (remaining TB-016), and replay policy (TB-007). Check remaining findings individually against current code before implementing them. Conduit integration and real Gemini validation remain deferred.
 
 Verification for the latest batches passed 150 API tests and 23 web tests, Ruff,
 formatting, Pyright, ESLint, TypeScript and production build. Browser checks used
@@ -29,3 +35,9 @@ disposable offline fixtures. Demo isolation, sample creation and onboarding were
 exercised at 375 and 1440. See the local audit-demo evidence directory referenced
 in handoff.md. A streamed Next not-found page can return HTTP 200, while the API
 returns 404 for cross-identity reads. Existing data was retained.
+
+Case-maintenance and model-deadline batches passed 154 API tests. Case removal
+passed browser confirmation, keyboard and reload tests with four clean axe scans.
+A sidebar refresh gap after sample loading found by QA was corrected by
+revalidating the shared layout. A final Chrome check verified the loaded agent
+appears immediately in navigation. No production case data was removed.

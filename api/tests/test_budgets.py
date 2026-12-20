@@ -172,3 +172,36 @@ def test_signed_in_unpriced_model_is_blocked_before_dispatch(client, monkeypatch
     client.app.state.models = ModelRouter({"gemini": model})
     assert run(client, load_sample(client)["id"])["error_code"] == "budget_exceeded"
     assert model.calls == 0
+
+
+def test_paid_unknown_usage_consumes_allowance_even_with_spare_money(client, demo, monkeypatch):
+    monkeypatch.setattr(get_settings(), "demo_daily_budget_usd", Decimal("10"))
+    model = Model(Crash(), replace(text_turn(VALID), model=PAID))
+    client.app.state.models = ModelRouter({"gemini": model})
+    rid = start(client, demo)
+    crash_then_resume(client)
+    result = client.get(f"/runs/{rid}").json()
+    assert result["error_code"] == "budget_exceeded"
+    assert model.calls == 1
+    (uncertain,) = [s for s in result["spans"] if s["kind"] == "llm"]
+    assert uncertain["attrs"]["reserved_tokens"] == get_settings().run_token_budget
+    assert uncertain["input_tokens"] is None and uncertain["output_tokens"] is None
+    assert result["input_tokens"] == result["output_tokens"] == 0
+    assert result["cost_usd"] is None
+    (metric,) = client.get("/metrics").json()["versions"]
+    assert metric["cost_usd"] is None
+    assert sql(client, "SELECT committed_usd FROM demo_spend")[0]["committed_usd"] > 0
+
+
+def test_uncertain_paid_turn_preserves_prior_confirmed_usage(client, demo, monkeypatch):
+    monkeypatch.setattr(get_settings(), "demo_daily_budget_usd", Decimal("10"))
+    model = Model(replace(text_turn("bad json"), model=PAID), Crash())
+    client.app.state.models = ModelRouter({"gemini": model})
+    rid = start(client, demo)
+    crash_then_resume(client)
+    result = client.get(f"/runs/{rid}").json()
+    assert result["error_code"] == "budget_exceeded" and model.calls == 2
+    assert result["input_tokens"] == 10 and result["output_tokens"] == 5
+    assert result["cost_usd"] is None
+    spans = [s for s in result["spans"] if s["kind"] == "llm"]
+    assert spans[1]["attrs"]["reserved_tokens"] == get_settings().run_token_budget - 15

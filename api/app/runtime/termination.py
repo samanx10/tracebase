@@ -9,11 +9,12 @@ from app.db import DbConn, one
 
 async def run_totals(conn: DbConn, run_id: str) -> dict[str, Any]:
     cur = await conn.execute(
-        "SELECT coalesce(sum(input_tokens), 0)::int AS input_tokens,"
-        " coalesce(sum(output_tokens), 0)::int AS output_tokens,"
-        " CASE WHEN coalesce(bool_and(cost_usd IS NOT NULL), true)"
-        " THEN coalesce(sum(cost_usd), 0) END AS cost_usd"
-        " FROM spans WHERE run_id=%s AND kind='llm' AND status='ok'",
+        "SELECT coalesce(sum(input_tokens) FILTER (WHERE status='ok'),0)::int AS input_tokens,"
+        " coalesce(sum(output_tokens) FILTER (WHERE status='ok'),0)::int AS output_tokens,"
+        " CASE WHEN count(*) FILTER (WHERE status<>'ok' AND attrs ? 'reserved_tokens') > 0"
+        " THEN NULL WHEN coalesce(bool_and(cost_usd IS NOT NULL) FILTER (WHERE status='ok'),true)"
+        " THEN coalesce(sum(cost_usd) FILTER (WHERE status='ok'),0) END AS cost_usd"
+        " FROM spans WHERE run_id=%s AND kind='llm'",
         (run_id,),
     )
     return await one(cur)
