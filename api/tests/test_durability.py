@@ -414,3 +414,91 @@ def test_gather_preserves_nested_parents_and_restores_context_after_errors(clien
         assert child["output"] == {"branch": name}
     assert by_name["failed"]["status"] == "error"
     assert by_name["failed"]["attrs"] == {"error": "ValueError"}
+
+
+@pytest.mark.parametrize("kind", ["run", "eval"])
+def test_checkpoint_database_blip_retries_and_resumes(client, monkeypatch, kind):
+    from psycopg import OperationalError
+
+    from app.runtime import checkpoint
+
+    aid = setup(client)["id"]
+    original = checkpoint.save
+    calls = 0
+
+    async def flaky(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 3:
+            raise OperationalError("temporary disconnect after tool result")
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(checkpoint, "save", flaky)
+    if kind == "run":
+        key = start(client, aid)
+        predicate = "run_id"
+    else:
+        candidate = new_version(client, aid, BETTER_PROMPT)
+        key = client.post(
+            f"/agents/{aid}/evals", json={"candidate_version_id": candidate["id"]}
+        ).json()["id"]
+        predicate = "eval_id"
+    assert drain(client) == 1
+    (job,) = sql(
+        client,
+        f"SELECT status, attempts, run_after > now() AS later FROM jobs WHERE {predicate}=%s",
+        key,
+    )
+    assert job == {"status": "queued", "attempts": 1, "later": True}
+    sql(client, "UPDATE jobs SET run_after=now() WHERE status='queued'")
+    assert drain(client) == 1
+    path = f"/runs/{key}" if kind == "run" else f"/evals/{key}"
+    assert client.get(path).json()["status"] == ("succeeded" if kind == "run" else "done")
+    rows = sql(
+        client,
+        "SELECT attempts FROM tool_executions WHERE run_id IN"
+        " (SELECT id FROM runs WHERE id=%s OR eval_id=%s)",
+        key,
+        key,
+    )
+    assert rows and all(row["attempts"] == 1 for row in rows)
+
+
+@pytest.mark.parametrize("kind", ["run", "eval"])
+def test_exhaustion_closes_runs_and_preserves_recorded_usage(client, kind):
+    aid = setup(client)["id"]
+    use(client, Model(text_turn("invalid json"), Crash()))
+    if kind == "run":
+        key = start(client, aid)
+    else:
+        candidate = new_version(client, aid, BETTER_PROMPT)
+        key = client.post(
+            f"/agents/{aid}/evals", json={"candidate_version_id": candidate["id"]}
+        ).json()["id"]
+    for _ in range(3):
+        assert crashes(client)
+        expire_leases(client)
+    assert drain(client) == 1
+    runs = sql(
+        client,
+        "SELECT id,status,input_tokens,output_tokens,cost_usd FROM runs WHERE id=%s OR eval_id=%s",
+        key,
+        key,
+    )
+    assert runs
+    for row in runs:
+        assert row["status"] == "failed"
+        (totals,) = sql(
+            client,
+            "SELECT sum(input_tokens) AS input_tokens, sum(output_tokens) AS output_tokens"
+            " FROM spans WHERE run_id=%s AND kind='llm' AND status='ok'",
+            row["id"],
+        )
+        assert row["input_tokens"] == totals["input_tokens"] > 0
+        assert row["output_tokens"] == totals["output_tokens"] > 0
+        assert row["cost_usd"] == 0
+        assert not sql(
+            client, "SELECT id FROM spans WHERE run_id=%s AND status='running'", row["id"]
+        )
+    if kind == "eval":
+        assert client.get(f"/evals/{key}").json()["status"] == "error"

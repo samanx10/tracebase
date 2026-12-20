@@ -152,3 +152,23 @@ def test_gemini_bounds_generation_by_remaining_prompt_allowance(monkeypatch):
     turn = generate(35)
     assert turn.text == VALID and turn.ttft_ms is not None
     assert models.generate_content_stream.call_args.kwargs["config"].max_output_tokens == 15
+
+
+@pytest.mark.parametrize("role", ["user", "demo"])
+def test_all_paid_callers_share_budget(client, caller, monkeypatch, role):
+    caller.act_as(project=caller.principal.workspace, role=role)
+    monkeypatch.setattr(get_settings(), "sample_agent_model", PAID)
+    monkeypatch.setattr(get_settings(), "demo_daily_budget_usd", Decimal(0))
+    model = Model(replace(text_turn(VALID), model=PAID))
+    client.app.state.models = ModelRouter({"gemini": model})
+    result = run(client, load_sample(client)["id"])
+    assert result["error_code"] == "budget_exceeded"
+    assert model.calls == 0
+
+
+def test_signed_in_unpriced_model_is_blocked_before_dispatch(client, monkeypatch):
+    monkeypatch.setattr(get_settings(), "sample_agent_model", "gemini-unpriced")
+    model = Model(text_turn(VALID))
+    client.app.state.models = ModelRouter({"gemini": model})
+    assert run(client, load_sample(client)["id"])["error_code"] == "budget_exceeded"
+    assert model.calls == 0

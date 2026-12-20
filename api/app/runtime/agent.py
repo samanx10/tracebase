@@ -14,7 +14,9 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
+from psycopg import InterfaceError, OperationalError
 from psycopg.types.json import Jsonb
+from psycopg_pool import PoolTimeout
 from pydantic import ValidationError
 
 from app.db import DbPool, one
@@ -33,6 +35,7 @@ from app.runtime.model import (
 )
 from app.runtime.pricing import cost_usd
 from app.runtime.spans import Span, SpanWriter
+from app.runtime.termination import run_totals
 from app.runtime.triage import SCHEMA_HINT, InvalidOutput, parse_triage
 from app.tools import REGISTRY, Tool, ToolArgsError
 
@@ -99,7 +102,7 @@ async def execute_run(pool: DbPool, models: ModelRouter, run_id: str, lease: Lea
 
     try:
         outcome = await _loop(pool, lease, run_id, spans, models, version, cp, remaining, recorded)
-    except (LeaseLost, ApprovalPending):
+    except (LeaseLost, ApprovalPending, OperationalError, InterfaceError, PoolTimeout):
         raise
     except Exception as exc:
         log.exception("run %s crashed", run_id)
@@ -118,16 +121,7 @@ async def _finish(
     outcome: Outcome,
 ) -> None:
     async with pool.connection() as conn:
-        # Every model call that answered, across attempts. Unknown if any was unpriced.
-        cur = await conn.execute(
-            "SELECT coalesce(sum(input_tokens), 0)::int AS input_tokens,"
-            " coalesce(sum(output_tokens), 0)::int AS output_tokens,"
-            " CASE WHEN coalesce(bool_and(cost_usd IS NOT NULL), true)"
-            "  THEN coalesce(sum(cost_usd), 0) END AS cost_usd"
-            " FROM spans WHERE run_id = %s AND kind = 'llm' AND status = 'ok'",
-            (run_id,),
-        )
-        totals = await one(cur)
+        totals = await run_totals(conn, run_id)
 
     await spans.finish(
         cp.root_span_id,

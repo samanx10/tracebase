@@ -1,4 +1,4 @@
-"""Reserve the largest possible charge before dispatching a paid demo turn."""
+"""Reserve the largest possible charge before dispatching any paid turn."""
 
 from datetime import date
 from decimal import ROUND_UP, Decimal
@@ -13,11 +13,11 @@ from app.runtime.pricing import CENT_FRACTIONS, PER_TOKEN, load_prices
 async def reserve(
     pool: DbPool, lease: Lease, model: str, remaining: int
 ) -> tuple[date, Decimal] | None:
-    if not lease.is_demo or model.startswith("fake-"):
+    if model.startswith("fake-"):
         return None
     rates = load_prices().get(model)
     if not rates:
-        raise BudgetExceeded("Public demo requires a priced model")
+        raise BudgetExceeded("Paid execution requires a priced model")
     amount = (max(rates.values()) * remaining / PER_TOKEN).quantize(
         CENT_FRACTIONS, rounding=ROUND_UP
     )
@@ -36,7 +36,7 @@ async def reserve(
             row = await cur.fetchone()
             if row:
                 return row["day"], amount
-    raise BudgetExceeded("Insufficient daily demo budget for this model call")
+    raise BudgetExceeded("Insufficient daily model budget for this model call")
 
 
 async def settle(

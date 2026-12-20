@@ -14,7 +14,7 @@ Multiple prompt edits use one replacement range between the first and last chang
 
 ## Git and delivery
 
-The user requested pushing existing work before dashboard pass two. All 12 earlier commits through 07ebb1d were pushed to origin/main. The second dashboard pass is committed separately. Check git log and origin/main for its exact push state. This session does not authorize deployment.
+The user requested pushing existing work before dashboard pass two. All 12 earlier commits through 07ebb1d were pushed to origin/main. The second dashboard pass is commit 20302c3 and has been pushed to origin/main. Audit fixes are subsequent local commits. Check git log and origin/main for their exact push state. This session does not authorize deployment.
 
 The user-owned untracked CLAUDE.md, Tracebase + Conduit 7-Day Parallel Build Plan (2).md and docs/AUDIT.md were excluded from commits. CLAUDE.md contains stale implementation status. Use current code and this handoff. Read docs/AUDIT.md before deployment and triage its findings against current code. Its reported provider-spend issue for signed-in users remains outside this UI pass.
 
@@ -39,3 +39,15 @@ For web checks use cd web, pnpm lint, pnpm exec tsc --noEmit and pnpm test. pnpm
 - Phase E proof, final benchmarks and demo.
 
 Apply migrations through 008 before starting updated workers. Stop old writers first. Migration 008 widens span durations and can lock or rewrite a large spans table. Deployment requires a reviewed maintenance plan. No production migration was performed here.
+
+## Audit remediation in progress
+
+Dashboard commit 20302c3 has been pushed to origin/main. Current local audit work addresses TB-001 by applying the existing shared daily reservation budget to all paid callers and rejecting unpriced models before dispatch. The setting and ledger retain their existing DEMO_DAILY_BUDGET_USD and demo_spend names for compatibility. No paid calls or price validation were performed.
+
+TB-003 and TB-004 now propagate transient connection and pool timeout exceptions through run and eval execution to worker retry/backoff. Focused tests inject a checkpoint disconnect after a tool finishes and verify recovery without repeating it. The database-error portion of TB-009 is covered, while provider retries remain open. TB-011 and TB-014 are addressed by ignoring deploy/gcp/.db-password. The audit source stays untracked and unchanged. TB-015 and TB-017 now close abandoned eval child runs and preserve recorded usage on give-up. See docs/AUDIT-PROGRESS.md for the finding ledger and remaining priorities.
+
+Audit batch verification passed 145 API tests on isolated Postgres, Ruff, formatting
+and Pyright. Seven new regression cases cover paid-caller limits, connection-blip
+recovery and run/eval exhaustion accounting. No schema migration was needed.
+The audit source remains an untracked user document, while AUDIT-PROGRESS.md is
+the maintained remediation ledger. Remaining findings are explicitly open.

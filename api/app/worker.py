@@ -29,6 +29,7 @@ from app.runtime import agent, evals
 from app.runtime.approval import ApprovalPending
 from app.runtime.fake_model import FakeModelClient
 from app.runtime.model import ModelClient, ModelRouter
+from app.runtime.termination import close_eval_runs, fail_run
 
 log = logging.getLogger(__name__)
 
@@ -81,21 +82,10 @@ async def _give_up(pool: DbPool, lease: Lease) -> None:
     message = f"Gave up after {lease.max_attempts} attempts: the worker kept stopping mid-run."
     async with queue.fenced(pool, lease) as conn:
         if lease.run_id:
-            await conn.execute(
-                "UPDATE runs SET status = 'failed', error_code = 'retries_exhausted',"
-                " error_message = %s, finished_at = now() WHERE id = %s"
-                " AND status IN ('queued', 'running')",
-                (message, lease.run_id),
-            )
-            await conn.execute(
-                "UPDATE spans SET status = 'error', ended_at = clock_timestamp(),"
-                " duration_ms = greatest(0, round(extract(epoch FROM clock_timestamp()"
-                "  - started_at) * 1000))::bigint,"
-                ' attrs = attrs || \'{"error": "retries_exhausted"}\'::jsonb'
-                " WHERE run_id = %s AND status = 'running'",
-                (lease.run_id,),
-            )
+            await fail_run(conn, lease.run_id, "retries_exhausted", message)
         else:
+            assert lease.eval_id is not None
+            await close_eval_runs(conn, lease.eval_id, "retries_exhausted", message)
             await conn.execute(
                 "UPDATE eval_runs SET status = 'error', error_message = %s, finished_at = now()"
                 " WHERE id = %s AND status IN ('queued', 'running')",

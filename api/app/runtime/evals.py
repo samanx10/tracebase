@@ -15,13 +15,16 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
 
+from psycopg import InterfaceError, OperationalError
 from psycopg.types.json import Jsonb
+from psycopg_pool import PoolTimeout
 from pydantic import ValidationError
 
 from app.db import DbPool, new_id, one
 from app.queue import Lease, LeaseLost, fenced
 from app.runtime.agent import execute_run
 from app.runtime.model import ModelRouter
+from app.runtime.termination import close_eval_runs
 from app.runtime.triage import TriageResult
 
 log = logging.getLogger(__name__)
@@ -169,11 +172,14 @@ async def execute_eval(pool: DbPool, models: ModelRouter, eval_id: str, lease: L
                     )
             scored.append(row)
         verdict = gate(scored, ev["tolerance"])
-    except LeaseLost:
+    except (LeaseLost, OperationalError, InterfaceError, PoolTimeout):
         raise
     except Exception as exc:
         log.exception("eval %s crashed", eval_id)
         async with fenced(pool, lease) as conn:
+            await close_eval_runs(
+                conn, eval_id, "eval_aborted", "Evaluation stopped before completion"
+            )
             await conn.execute(
                 "UPDATE eval_runs SET status = 'error', error_message = %s, finished_at = now()"
                 " WHERE id = %s",

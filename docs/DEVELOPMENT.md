@@ -271,3 +271,17 @@ A resumed worker verifies the tool, arguments and call position. It never retrie
 an interrupted high-risk execution with an unknown outcome. Evaluation trials
 can replay recorded results but cannot start a high-risk action. Durations include
 human waiting time. Remote grants, tools and audit IDs depend on Conduit.
+
+
+## Shared paid-model budget
+
+DEMO_DAILY_BUDGET_USD now caps reservations for all paid model turns, including
+signed-in users. The existing demo_spend table is the shared ledger for each UTC
+day. Fake models bypass monetary reservations. Unpriced paid models fail before
+dispatch. Failed or ambiguous provider calls retain their reservation. This is
+a local control verified with scripted models. Real usage and pricing validation
+remain pending.
+
+Transient connection errors and pool timeouts propagate to worker retry/backoff.
+Completed checkpoints and tool records survive recovery. Exhausted jobs retain
+recorded usage and close unfinished eval child runs and their spans.

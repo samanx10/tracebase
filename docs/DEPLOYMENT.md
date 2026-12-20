@@ -148,7 +148,7 @@ migrations that the previous version can live with (add columns, don't rename in
 | Cloud Run | ~$0 | Scales to zero. Free tier covers a demo's traffic |
 | Artifact Registry | cents | Delete old images now and then |
 | Cloud Build | ~$0 | 120 free build-minutes/day |
-| Vertex AI | per token | Only if you switch the sample agent to a Gemini model; the default `fake-triage` is free |
+| Vertex AI | per token | Any configured paid model can incur charges. All paid turns share DEMO_DAILY_BUDGET_USD, including signed-in users. The default fake-triage model is free |
 
 ## CI (GitHub Actions)
 
