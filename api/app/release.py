@@ -10,7 +10,7 @@ from fastapi import APIRouter, HTTPException, Path, status
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field, model_validator
 
-from app.agents import AgentId, VersionFields, content_hash
+from app.agents import AgentId, VersionFields, content_hash, rollback_target
 from app.config import get_settings
 from app.db import DbConn, new_id, one
 from app.deps import CurrentScope, Pool, Scope
@@ -371,17 +371,20 @@ async def promote(
         )
 
 
+class RollbackRequest(BaseModel):
+    expected_live_version_id: str = Field(pattern=r"^ver_[0-9a-f]{12}$")
+
+
 @router.post("/agents/{agent_id}/rollback")
-async def rollback(agent_id: AgentId, scope: CurrentScope, pool: Pool) -> dict[str, Any]:
+async def rollback(
+    agent_id: AgentId, scope: CurrentScope, pool: Pool, body: RollbackRequest | None = None
+) -> dict[str, Any]:
     """Undoes the promotion that made the current version live. No gate: rollback must be fast."""
     async with pool.connection() as conn, conn.transaction():
         agent = await _lock_agent(conn, scope, agent_id)
-        cur = await conn.execute(
-            "SELECT from_version_id FROM promotions WHERE agent_id = %s AND kind = 'promote'"
-            " AND to_version_id = %s ORDER BY created_at DESC LIMIT 1",
-            (agent_id, agent["live_version_id"]),
-        )
-        last = await cur.fetchone()
+        if body and body.expected_live_version_id != agent["live_version_id"]:
+            raise _conflict("The live version changed. Refresh before rolling back.")
+        last = await rollback_target(conn, agent_id, agent["live_version_id"])
         if last is None:
             raise _conflict("Nothing to roll back: this version wasn't promoted over another.")
         return await _move_pointer(
@@ -390,7 +393,7 @@ async def rollback(agent_id: AgentId, scope: CurrentScope, pool: Pool) -> dict[s
             agent_id,
             "rollback",
             agent["live_version_id"],
-            last["from_version_id"],
+            last["id"],
             None,
         )
 

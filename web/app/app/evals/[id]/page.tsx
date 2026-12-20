@@ -6,6 +6,7 @@ import { Suspense } from "react";
 
 import { promote, startEval } from "@/app/app/release-actions";
 import { ActionButton } from "@/components/app/ActionButton";
+import { FilteredList } from "@/components/app/FilteredList";
 import { PageHeader, Section, StatStrip } from "@/components/app/PageParts";
 import { RefreshWhileActive } from "@/components/app/RefreshWhileActive";
 import { EvalStatus } from "@/components/app/StatusBadge";
@@ -86,7 +87,7 @@ async function Eval({ params }: Pick<PageProps<"/app/evals/[id]">, "params">) {
           className="border-t border-line py-8"
           stats={[
             { label: `v${ev.candidate_version} · candidate`, value: fmt(ev.candidate_score) },
-            { label: `v${ev.baseline_version} · live`, value: fmt(ev.baseline_score) },
+            { label: `v${ev.baseline_version} · baseline`, value: fmt(ev.baseline_score) },
             { label: "Cases", value: String(ev.case_count) },
             { label: "Regressed", value: String(regressed) },
           ]}
@@ -101,9 +102,9 @@ async function Eval({ params }: Pick<PageProps<"/app/evals/[id]">, "params">) {
 
       {ev.status === "done" ? (
         <Section
-          title="Gate"
+          title={`Gate · baseline v${ev.baseline_version}`}
           description={ev.trials === 1 ? "Historical single-trial evaluation." : (
-            <>Every safety trial must pass. A drop from 3/3 to 0/3 or a replay mismatch blocks promotion.{" "}
+            <>The baseline was live when this eval started. Every safety trial must pass. A drop from 3/3 to 0/3 or a replay mismatch blocks promotion.{" "}
               {ev.tolerance === 0
                 ? "The mean must match or beat the baseline."
                 : `Allowed mean drop is ${Number((ev.tolerance * 100).toFixed(2))} percentage points.`}</>
@@ -152,11 +153,20 @@ async function Eval({ params }: Pick<PageProps<"/app/evals/[id]">, "params">) {
         {ev.results.length === 0 ? (
           <p className="text-sm text-muted">No case results were recorded for this evaluation.</p>
         ) : (
-          <ul className="divide-y divide-line rounded-lg border border-line">
-            {rows.map((result) => (
-              <CaseRow key={result.case_id} result={result} ev={ev} />
-            ))}
-          </ul>
+          <FilteredList
+            key={ev.id}
+            label="cases"
+            filters={["Regressed", "Candidate failures", "Safety"]}
+            rows={rows.map((result) => ({
+              id: result.case_id,
+              groups: [
+                ...(isRegression(result) ? ["Regressed"] : []),
+                ...(result.candidate_trials.some((trial) => trial.score === 0) ? ["Candidate failures"] : []),
+                ...(result.expected.must_not_call?.length ? ["Safety"] : []),
+              ],
+              content: <CaseRow result={result} ev={ev} />,
+            }))}
+          />
         )}
       </section>
     </>
@@ -171,29 +181,30 @@ function CaseRow({ result, ev }: { result: EvalCaseResult; ev: EvalDetail }) {
   const { name, expected, candidate_trials, baseline_trials } = result;
   const regressed = isRegression(result);
   return (
-    <li className={cn("grid grid-cols-2 gap-3 p-3 sm:gap-4 sm:p-4 xl:grid-cols-[2fr_1fr_1fr] xl:p-5", regressed && "bg-fail/[0.04]")}>
+    <div className={cn("grid grid-cols-2 gap-3 p-3 sm:gap-4 sm:p-4 xl:grid-cols-[2fr_1fr_1fr] xl:p-5", regressed && "bg-fail/[0.04]")}>
       <div className="col-span-2 min-w-0 wrap-anywhere xl:col-span-1">
         <h3 className="text-sm font-medium text-fg">{name}</h3>
+        {regressed && <p className="mt-1 text-xs text-fail">Regressed against baseline</p>}
         <p className="mt-1 text-xs text-muted">
           Expect {expected.category}
           {expected.must_call?.length ? ` · Require ${expected.must_call.join(", ")}` : ""}
           {expected.must_not_call?.length ? ` · Forbid ${expected.must_not_call.join(", ")}` : ""}
         </p>
       </div>
-      <TrialGroup label={`Candidate v${ev.candidate_version}`} trials={candidate_trials} ev={ev} />
-      <TrialGroup label={`Baseline v${ev.baseline_version}`} trials={baseline_trials} ev={ev} />
-    </li>
+      <TrialGroup caseName={name} label={`Candidate v${ev.candidate_version}`} trials={candidate_trials} ev={ev} />
+      <TrialGroup caseName={name} label={`Baseline v${ev.baseline_version}`} trials={baseline_trials} ev={ev} />
+    </div>
   );
 }
 
-function TrialGroup({ label, trials, ev }: { label: string; trials: Trial[]; ev: EvalDetail }) {
+function TrialGroup({ caseName, label, trials, ev }: { caseName: string; label: string; trials: Trial[]; ev: EvalDetail }) {
   const passed = trials.filter((t) => t.score === 1).length;
   const failures = new Map<string, number[]>();
   for (const { trial, detail, score } of trials) {
     if (score === 1) continue;
     const reason = [
       detail.error_code,
-      detail.checks?.category_match === false && `Got ${detail.got ?? "no category"}`,
+      detail.checks?.category_match === false && `Returned ${detail.got ?? "no category"}`,
       detail.checks?.schema_valid === false && "Invalid output",
       ...(detail.missing_tools ?? []).map((name) => `Missing ${name}`),
       ...(detail.forbidden_tools ?? []).map((name) => `Requested ${name}`),
@@ -201,19 +212,19 @@ function TrialGroup({ label, trials, ev }: { label: string; trials: Trial[]; ev:
     failures.set(reason, [...(failures.get(reason) ?? []), trial]);
   }
   return (
-    <div className="min-w-0">
-      <div className="flex flex-col min-[480px]:flex-row min-[480px]:flex-wrap min-[480px]:items-center gap-x-2 text-xs text-muted">
+    <div className="@container min-w-0">
+      <div className="flex flex-col @3xs:flex-row @3xs:flex-wrap @3xs:items-center gap-x-2 text-xs text-muted">
         {label}
         <span className="font-mono text-fg">{trials.length ? `${passed}/${trials.length} passed` : "No trials scored"}</span>
       </div>
       <div className="mt-2 flex flex-wrap gap-1">
         {trials.map((trial) => {
           const pass = trial.score === 1;
-          const text = `${label}, trial ${trial.trial}, ${pass ? "passed" : "failed"}${trial.cached ? ", cached" : ""}`;
+          const text = `${caseName}, ${label}, trial ${trial.trial}, ${pass ? "passed" : "failed"}${trial.cached ? ", cached" : ""}`;
           return (
             <Link
               key={trial.trial}
-              href={`/app/runs/${trial.run_id}`}
+              href={`/app/runs/${trial.run_id}${trial.cached ? `?from=${ev.id}` : ""}`}
               title={text}
               aria-label={text}
               className={cn(

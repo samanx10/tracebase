@@ -51,7 +51,7 @@ export async function createVersion(_prev: ActionState, form: FormData): Promise
   const agentId = field(form, "agentId");
   await requireUser(`/app/agents/${agentId}`);
   if (!AGENT_ID.test(agentId)) return { error: "Unknown agent." };
-  const systemPrompt = field(form, "systemPrompt");
+  const systemPrompt = field(form, "systemPrompt").replace(/\r\n?/g, "\n");
   const model = field(form, "model");
   const maxSteps = Number(field(form, "maxSteps"));
   const tools = form.getAll("tools").map(String);
@@ -95,6 +95,7 @@ export async function promote(_prev: ActionState, form: FormData): Promise<Actio
 
   const result = await apiPost(`/agents/${agentId}/promote`, { eval_id: evalId });
   if (!result.ok) return { error: result.error };
+  revalidatePath("/app", "layout");
   redirect(`/app/agents/${agentId}`);
 }
 
@@ -104,8 +105,11 @@ export async function rollback(_prev: ActionState, form: FormData): Promise<Acti
   await requireUser(`/app/agents/${agentId}`);
   if (!AGENT_ID.test(agentId)) return { error: "Unknown agent." };
 
-  const result = await apiPost(`/agents/${agentId}/rollback`);
+  const expected = field(form, "expected_live_version_id");
+  if (!VERSION_ID.test(expected)) return { error: "Refresh to check the live version." };
+  const result = await apiPost(`/agents/${agentId}/rollback`, { expected_live_version_id: expected });
   if (!result.ok) return { error: result.error };
+  revalidatePath("/app", "layout");
   revalidatePath(`/app/agents/${agentId}`);
   return { error: null, done: true };
 }

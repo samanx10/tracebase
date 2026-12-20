@@ -4,6 +4,7 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { Suspense } from "react";
 
+import { FilteredList } from "@/components/app/FilteredList";
 import { PageHeader, Section, StatStrip } from "@/components/app/PageParts";
 import { RefreshWhileActive } from "@/components/app/RefreshWhileActive";
 import { ReviewControls } from "@/components/app/ReviewControls";
@@ -21,15 +22,15 @@ import { cn } from "@/lib/utils";
 
 export const metadata: Metadata = { title: "Run", robots: { index: false } };
 
-export default function RunPage({ params }: PageProps<"/app/runs/[id]">) {
+export default function RunPage({ params, searchParams }: PageProps<"/app/runs/[id]">) {
   return (
     <Suspense fallback={<PageSkeleton />}>
-      <Run params={params} />
+      <Run params={params} searchParams={searchParams} />
     </Suspense>
   );
 }
 
-async function Run({ params }: Pick<PageProps<"/app/runs/[id]">, "params">) {
+async function Run({ params, searchParams }: PageProps<"/app/runs/[id]">) {
   const { id } = await params;
   const user = await requireUser(`/app/runs/${id}`);
   if (!user.workspaceId) redirect("/onboarding");
@@ -42,8 +43,10 @@ async function Run({ params }: Pick<PageProps<"/app/runs/[id]">, "params">) {
   const run = result.data;
   const total = Math.max(1, ...run.spans.map((s) => s.offset_ms + (s.duration_ms ?? 0)));
   const suggested = CATEGORIES.find((c) => c === run.output?.category) ?? null;
+  const { from } = await searchParams;
+  const source = typeof from === "string" && /^evr_[0-9a-f]{12}$/.test(from) ? from : run.eval_id;
   const back = run.eval_id
-    ? { href: `/app/evals/${run.eval_id}`, label: "Back to eval" }
+    ? { href: `/app/evals/${source}`, label: "Back to eval" }
     : { href: `/app/agents/${run.agent_id}`, label: run.agent_name };
 
   return (
@@ -58,7 +61,12 @@ async function Run({ params }: Pick<PageProps<"/app/runs/[id]">, "params">) {
                 {back.label}
               </Link>
             </Button>
-            {run.eval_id ? <Tag>Eval run</Tag> : null}
+            {run.eval_id && <Tag>Eval run</Tag>}
+            {run.eval_id && source !== run.eval_id && (
+              <Link className="text-accent hover:underline" href={`/app/evals/${run.eval_id}`}>
+                Original eval · {run.eval_id}
+              </Link>
+            )}
           </>
         }
         title={<span className="font-mono text-lg tracking-tight">{run.id}</span>}
@@ -113,38 +121,60 @@ async function Run({ params }: Pick<PageProps<"/app/runs/[id]">, "params">) {
         </div>
       </Section>
 
+      <section aria-labelledby="trace-heading" className="border-t border-line py-6">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <h2 id="trace-heading" className="text-base font-medium">Trace</h2>
+          <p className="text-xs text-muted">Expand a span for timing, inputs and outputs.</p>
+        </div>
+        {run.spans.length ? (
+          <FilteredList
+            key={run.id}
+            label="spans"
+            filters={["Model", "Tool", "Errors"]}
+            header={
+              <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-3 border-b border-line bg-raised/40 px-4 py-2 text-xs text-muted @xl:grid-cols-[13rem_minmax(0,1fr)_5rem_4rem]">
+                <span>Span</span>
+                <span className="hidden @xl:block">Timeline</span>
+                <span className="text-right">Duration</span>
+                <span className="hidden text-right @xl:block">Tokens</span>
+              </div>
+            }
+            rows={run.spans.map((span) => ({
+              id: span.id,
+              groups: [
+                ...(span.kind === "llm" ? ["Model"] : []),
+                ...(span.kind === "tool" ? ["Tool"] : []),
+                ...(span.status === "error" ? ["Errors"] : []),
+              ],
+              content: <SpanRow span={span} total={total} />,
+            }))}
+          />
+        ) : (
+          <p className="text-sm text-muted">{isActive(run.status) ? "Waiting for the first span…" : "No spans recorded."}</p>
+        )}
+      </section>
+
       {!run.eval_id && !isActive(run.status) && run.status !== "cancelled" ? (
         <Section
           title="Keep as a test"
           description={`Save this ticket and its recorded tool results for future evaluations of ${run.agent_name}.`}
         >
-          <SaveCaseForm
-            agentId={run.agent_id}
-            runId={run.id}
-            suggested={suggested}
-            recordedTools={Array.from(new Set(
-              run.spans.filter((s) => s.kind === "tool" && s.status === "ok").map((s) => s.name.slice(5)),
-            ))}
-          />
+          {run.saved_case_id ? (
+            <Link href={`/app/agents/${run.agent_id}#cases`} className="text-sm text-accent hover:underline">
+              Saved as a case · View agent cases
+            </Link>
+          ) : (
+            <SaveCaseForm
+              agentId={run.agent_id}
+              runId={run.id}
+              suggested={suggested}
+              recordedTools={Array.from(new Set(
+                run.spans.filter((s) => s.kind === "tool" && s.status === "ok").map((s) => s.name.slice(5)),
+              ))}
+            />
+          )}
         </Section>
       ) : null}
-
-      <Section title="Trace" description="Every model call and tool call, in order. Open a step to see what went in and out.">
-        <Card className="@container gap-0 overflow-hidden py-0">
-          <div className="grid grid-cols-[minmax(0,1fr)_auto] @xl:grid-cols-[minmax(0,13rem)_minmax(0,1fr)_4.5rem_4.5rem] gap-3 border-b border-line bg-raised/40 px-4 py-2 text-xs text-muted">
-            <span>Step</span>
-            <span className="hidden @xl:block">Timeline</span>
-            <span className="text-right">Time</span>
-            <span className="hidden text-right @xl:block">Tokens</span>
-          </div>
-          {!run.spans.length && <p className="p-4 text-sm text-muted">Waiting for the first span…</p>}
-          <ol>
-            {run.spans.map((span) => (
-              <SpanRow key={span.id} span={span} total={total} />
-            ))}
-          </ol>
-        </Card>
-      </Section>
     </>
   );
 }
@@ -211,38 +241,38 @@ function SpanRow({ span, total }: { span: Span; total: number }) {
   const width = Math.max(0.8, ((span.duration_ms ?? 0) / total) * 100);
   const bar = span.status === "error" ? "bg-fail" : span.kind === "llm" ? "bg-accent" : "bg-muted/70";
   return (
-    <li className="border-b border-line last:border-b-0">
-      <details className="group">
-        <summary className="grid cursor-pointer list-none grid-cols-[minmax(0,1fr)_auto] @xl:grid-cols-[minmax(0,13rem)_minmax(0,1fr)_4.5rem_4.5rem] items-center gap-3 px-4 py-2.5 font-mono text-xs transition-colors hover:bg-raised/50 [&::-webkit-details-marker]:hidden">
-          <span className={cn("flex min-w-0 items-center gap-1.5", span.parent_id && "pl-4")}>
-            <ChevronRight className="size-3 shrink-0 text-dim transition-transform group-open:rotate-90" />
-            <span className={cn("truncate", span.status === "error" ? "text-fail" : "text-fg")}>{span.name}</span>
+    <details className="group">
+      <summary className="grid cursor-pointer list-none grid-cols-[minmax(0,1fr)_auto] @xl:grid-cols-[13rem_minmax(0,1fr)_5rem_4rem] items-center gap-3 px-4 py-3 font-mono text-xs transition-colors hover:bg-raised/50 group-open:bg-raised focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
+        <span className={cn("flex min-w-0 items-center gap-1.5", span.parent_id && "pl-4")}>
+          <ChevronRight className="size-3 shrink-0 text-dim transition-transform group-open:rotate-90" />
+          <span className={cn("wrap-anywhere", span.status === "error" ? "text-fail" : "text-fg")}>
+            {span.name}{span.status === "error" && " · Error"}
           </span>
-          <span className="relative col-span-2 row-start-2 h-1.5 rounded-full bg-raised @xl:col-span-1 @xl:row-auto" aria-hidden="true">
-            <span className={cn("absolute inset-y-0 rounded-full", bar)} style={{ left: `${Math.min(100 - width, left)}%`, width: `${width}%` }} />
-          </span>
-          <span className="text-right text-muted">{span.duration_ms === null ? "…" : formatDuration(span.duration_ms)}</span>
-          <span className="hidden text-right text-muted @xl:block">
-            {span.input_tokens === null ? "—" : formatCount((span.input_tokens ?? 0) + (span.output_tokens ?? 0))}
-          </span>
-        </summary>
-        <div className="grid grid-cols-1 gap-4 border-t border-line bg-bg/40 px-4 py-4 @xl:grid-cols-2">
-          {typeof span.attrs.ttft_ms === "number" ? (
-            <p className="text-xs text-muted @xl:col-span-2">
-              Time to first token <span className="font-mono text-fg">{formatDuration(span.attrs.ttft_ms)}</span>
-            </p>
-          ) : null}
-          {span.input_tokens !== null && (
-            <p className="text-xs text-muted @xl:hidden">
-              {formatCount(span.input_tokens)} input tokens · {formatCount(span.output_tokens ?? 0)} output tokens
-            </p>
+        </span>
+        <span className="relative col-span-2 row-start-2 h-1.5 rounded-full bg-raised @xl:col-span-1 @xl:row-auto" aria-hidden="true">
+          <span className={cn("absolute inset-y-0 rounded-full", bar)} style={{ left: `${Math.min(100 - width, left)}%`, width: `${width}%` }} />
+        </span>
+        <span className="text-right text-muted">{span.duration_ms === null ? "…" : formatDuration(span.duration_ms)}</span>
+        <span className="hidden text-right text-muted @xl:block">
+          {span.input_tokens === null ? "—" : formatCount((span.input_tokens ?? 0) + (span.output_tokens ?? 0))}
+        </span>
+      </summary>
+      <div className="grid grid-cols-1 gap-4 border-t border-line bg-bg/40 px-4 py-4 @xl:grid-cols-2">
+        <div className="flex flex-wrap gap-x-5 gap-y-2 text-xs text-muted @xl:col-span-2">
+          <span>Status <code className="text-fg">{span.status}</code></span>
+          <span>Start <code className="text-fg">+{formatDuration(span.offset_ms)}</code></span>
+          {span.kind === "llm" && <span>Cost <code className="text-fg">{formatCost(span.cost_usd)}</code></span>}
+          {span.input_tokens !== null && <span>{formatCount(span.input_tokens)} input tokens · {formatCount(span.output_tokens ?? 0)} output tokens</span>}
+          {typeof span.attrs.approval === "string" && <span>Approval <code className="text-fg">{span.attrs.approval}</code></span>}
+          {typeof span.attrs.ttft_ms === "number" && (
+            <span>First token <code className="text-fg">{formatDuration(span.attrs.ttft_ms)}</code></span>
           )}
-          <Payload label="Input" value={span.input} />
-          <Payload label="Output" value={span.output} />
-          {Object.keys(span.attrs).length > 0 ? <Payload label="Attributes" value={span.attrs} /> : null}
         </div>
-      </details>
-    </li>
+        <Payload label="Input" value={span.input} />
+        <Payload label="Output" value={span.output} />
+        {Object.keys(span.attrs).length > 0 ? <Payload label="Attributes" value={span.attrs} /> : null}
+      </div>
+    </details>
   );
 }
 

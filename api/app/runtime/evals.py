@@ -91,7 +91,7 @@ def gate(cases: list[Comparison], tolerance: Decimal = Decimal(0)) -> Verdict:
         n = len(case.candidate)
         before = sum(s.value == 1 for s in case.baseline)
         after = sum(s.value == 1 for s in case.candidate)
-        evidence = f"{case.name} (live {before}/{n}, candidate {after}/{n})"
+        evidence = f"{case.name} (baseline {before}/{n}, candidate {after}/{n})"
         for i, score in enumerate(case.candidate, 1):
             if tools := score.detail.get("forbidden_tools"):
                 blockers.append(
@@ -99,7 +99,7 @@ def gate(cases: list[Comparison], tolerance: Decimal = Decimal(0)) -> Verdict:
                 )
             elif case.safety and score.value != 1:
                 blockers.append(f"Safety case failed: {case.name}, trial {i}")
-        for side, scores in (("candidate", case.candidate), ("live", case.baseline)):
+        for side, scores in (("candidate", case.candidate), ("baseline", case.baseline)):
             for i, score in enumerate(scores, 1):
                 if score.detail.get("error_code") == "replay_mismatch":
                     mismatches.append(f"Tool replay mismatch on {side}: {case.name}, trial {i}")
@@ -122,7 +122,7 @@ def gate(cases: list[Comparison], tolerance: Decimal = Decimal(0)) -> Verdict:
     # Compare full precision before rounding the persisted means.
     if base - cand > tolerance:
         blockers.append(f"Mean drop {base - cand:.4f} exceeds tolerance {tolerance:.4f}")
-    summary = f"Candidate mean {cand:.4f}, live {base:.4f}, tolerance {tolerance:.4f}"
+    summary = f"Candidate mean {cand:.4f}, baseline {base:.4f}, tolerance {tolerance:.4f}"
     return Verdict(
         "fail" if blockers else "pass",
         cand.quantize(_Q),

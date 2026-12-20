@@ -1,7 +1,7 @@
 "use client";
 
 import { Check } from "lucide-react";
-import { useActionState } from "react";
+import { startTransition, useActionState } from "react";
 
 import { saveCase } from "@/app/app/release-actions";
 import { Button } from "@/components/ui/button";
@@ -32,7 +32,14 @@ export function SaveCaseForm({ agentId, runId, suggested, recordedTools }: SaveC
     );
   }
   return (
-    <form action={action} className="flex flex-wrap items-end gap-3">
+    <form
+      className="flex flex-wrap items-end gap-3"
+      onSubmit={(event) => {
+        event.preventDefault();
+        const data = new FormData(event.currentTarget);
+        startTransition(() => action(data));
+      }}
+    >
       <input type="hidden" name="agentId" value={agentId} />
       <input type="hidden" name="runId" value={runId} />
       <div className="flex flex-col gap-1.5">

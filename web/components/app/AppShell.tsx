@@ -132,7 +132,7 @@ async function AgentLinks() {
       href={`/app/agents/${agent.id}`}
       icon={<Bot />}
       label={agent.name}
-      trailing={<span className="ml-auto font-mono text-2xs text-dim">v{agent.live_version}</span>}
+      trailing={<span className="ml-auto font-mono text-2xs text-muted">v{agent.live_version}</span>}
     />
   ));
 }

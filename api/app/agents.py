@@ -171,6 +171,18 @@ async def load_sample_agent(scope: CurrentScope, pool: Pool, response: Response)
     return {**agent, "sample_ticket": sample_agent.SAMPLE_TICKET}
 
 
+async def rollback_target(
+    conn: DbConn, agent_id: str, live_id: str | None
+) -> dict[str, Any] | None:
+    cur = await conn.execute(
+        "SELECT v.id, v.number FROM promotions p JOIN agent_versions v ON v.id=p.from_version_id"
+        " WHERE p.agent_id=%s AND p.kind='promote' AND p.to_version_id=%s"
+        " ORDER BY p.created_at DESC LIMIT 1",
+        (agent_id, live_id),
+    )
+    return await cur.fetchone()
+
+
 @router.get("/agents/{agent_id}")
 async def get_agent(agent_id: AgentId, scope: CurrentScope, pool: Pool) -> dict[str, Any]:
     async with pool.connection() as conn:
@@ -182,7 +194,13 @@ async def get_agent(agent_id: AgentId, scope: CurrentScope, pool: Pool) -> dict[
             " id = %s AS is_live FROM agent_versions WHERE agent_id = %s ORDER BY number DESC",
             (agent["live_version_id"], agent_id),
         )
-        return {**agent, "versions": await cur.fetchall()}
+        versions = await cur.fetchall()
+        target = await rollback_target(conn, agent_id, agent["live_version_id"])
+        return {
+            **agent,
+            "versions": versions,
+            "rollback_version": target["number"] if target else None,
+        }
 
 
 @router.post("/agents/{agent_id}/runs", status_code=status.HTTP_202_ACCEPTED)

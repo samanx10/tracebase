@@ -75,6 +75,6 @@ export type Approval = Omit<PendingApproval, "run_id" | "agent_name"> & {
   call_index: number;
 };
 
-export type RunDetail = RunSummary & { spans: Span[]; approvals: Approval[]; can_review: boolean };
+export type RunDetail = RunSummary & { saved_case_id: string | null; spans: Span[]; approvals: Approval[]; can_review: boolean };
 
 export const isActive = (status: RunStatus) => status === "queued" || status === "running" || status === "waiting_approval";

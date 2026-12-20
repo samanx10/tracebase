@@ -71,6 +71,12 @@ async def get_run(run_id: RunId, scope: CurrentScope, pool: Pool) -> dict[str, A
             (run_id,),
         )
         run["approvals"] = await cur.fetchall()
+        cur = await conn.execute(
+            "SELECT id FROM eval_cases WHERE agent_id=%s AND source_run_id=%s",
+            (run["agent_id"], run_id),
+        )
+        saved = await cur.fetchone()
+        run["saved_case_id"] = saved["id"] if saved else None
         run["can_review"] = not scope.is_demo or run["created_by"] == scope.user
         del run["created_by"]
 

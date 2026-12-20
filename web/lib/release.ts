@@ -19,6 +19,7 @@ export type Version = {
 
 export type AgentDetail = Agent & {
   live_version_id: string | null;
+  rollback_version: number | null;
   max_steps: number | null;
   case_count: number;
   versions: Version[];

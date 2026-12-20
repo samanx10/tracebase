@@ -1,7 +1,7 @@
 "use client";
 
 import { Plus } from "lucide-react";
-import { useActionState, useState } from "react";
+import { startTransition, useActionState, useState } from "react";
 
 import type { ActionState } from "@/app/app/run-actions";
 import { createVersion } from "@/app/app/release-actions";
@@ -44,7 +44,14 @@ export function NewVersionDialog({ agentId, base, nextNumber }: { agentId: strin
         </Button>
       </DialogTrigger>
       <DialogContent className="max-h-[90dvh] overflow-y-auto border-line-strong bg-surface sm:max-w-2xl">
-        <form action={action} className="flex flex-col gap-5">
+        <form
+          className="flex flex-col gap-5"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const data = new FormData(event.currentTarget);
+            startTransition(() => action(data));
+          }}
+        >
           <DialogHeader>
             <DialogTitle className="font-normal tracking-tight">New version from v{base.number}</DialogTitle>
             <DialogDescription>

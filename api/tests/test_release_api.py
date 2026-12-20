@@ -85,6 +85,7 @@ def test_save_a_run_as_a_case_once(client):
     assert case["expected"] == {"category": "hardware"}
     assert case["input"]["ticket"] == "The printer on floor 3 shows offline."
     assert case["source_run_id"] == r["id"]
+    assert client.get(f"/runs/{r['id']}").json()["saved_case_id"] == case["id"]
     assert client.post(f"/agents/{agent['id']}/cases", json=body).status_code == 409
 
 
@@ -180,8 +181,13 @@ def test_promote_after_a_pass_then_roll_back(client):
     # New runs use the new live version.
     assert run(client, aid)["version"] == 2
 
-    res = client.post(f"/agents/{aid}/rollback")
+    assert client.get(f"/agents/{aid}").json()["rollback_version"] == 1
+    url = f"/agents/{aid}/rollback"
+    stale = client.post(url, json={"expected_live_version_id": agent["live_version_id"]})
+    assert stale.status_code == 409
+    res = client.post(url, json={"expected_live_version_id": v2["id"]})
     assert res.status_code == 200 and res.json()["to_version"] == 1
+    assert client.get(f"/agents/{aid}").json()["rollback_version"] is None
     assert client.get(f"/agents/{aid}").json()["live_version"] == 1
     # v1 was never promoted over anything: nothing further to undo.
     assert client.post(f"/agents/{aid}/rollback").status_code == 409
@@ -277,7 +283,7 @@ def test_score_and_gate_units():
     )
     assert worse.candidate == worse.baseline
     assert worse.verdict == "fail"
-    assert worse.reasons[0].startswith("Regressed: a (live 3/3, candidate 0/3)")
+    assert worse.reasons[0].startswith("Regressed: a (baseline 3/3, candidate 0/3)")
     assert worse.reasons[-1].startswith("Improved: b")
 
 
