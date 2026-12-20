@@ -1,5 +1,7 @@
 import "server-only";
 
+import { apiErrorMessage } from "@/lib/api-error";
+
 import { headers } from "next/headers";
 
 import { auth } from "@/lib/auth";
@@ -54,7 +56,8 @@ async function request<T>(method: "GET" | "POST", path: string, body?: unknown):
 async function errorDetail(res: Response): Promise<string> {
   try {
     const data = (await res.json()) as { detail?: unknown };
-    if (typeof data.detail === "string") return data.detail;
+    const message = apiErrorMessage(data.detail);
+    if (message) return message;
   } catch {
     // Not JSON.
   }

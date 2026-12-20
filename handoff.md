@@ -59,3 +59,48 @@ six-second worker grace. A regression test exercised a real HTTP stream and a bl
 shutdown within five seconds and job handback without consuming an attempt.
 Use python -m app.serve in deployments to retain the signal hook. The raw uvicorn
 entrypoint cannot notify the embedded worker at signal receipt.
+
+Demo isolation remediation for TB-012/TB-013 now derives the API project from the
+verified anonymous subject. The auth workspace marker remains unchanged. Existing
+demo sessions receive isolated API data on their next request. Legacy shared demo
+data remains in the database but is not exposed to demo identities through the
+new scope. No deletion or migration was performed. Tests cover cross-identity
+reads and mutation attempts, sample seeding, approvals and session budgets.
+
+The nightly-reset claim has been removed from interface and policy text because
+there is no scheduled reset. Data retention behavior itself was not changed.
+Onboarding now invokes the existing load-sample server action instead of linking
+to a query parameter that never seeded anything. Browser verification confirmed real sample creation and redirect.
+
+Current audit verification passed 147 API tests, including the shutdown and demo
+isolation additions. Interface copy and onboarding pass lint, types, 21 web tests
+and production build. Disposable browser checks verified those surfaces.
+
+TB-020 now stops pending tools at the model step limit before tool execution or
+human review. Invalid output on the final step reports invalid_output without
+queueing an impossible repair turn. Twenty focused step-limit and run tests pass.
+
+Browser verification confirmed two empty demos become separate seeded workspaces,
+with distinct agent IDs and a not-found page for cross-identity navigation. API
+tests assert the actual 404 authorization response. Next streamed not-found pages
+can have HTTP 200 at the web layer. A disposable non-demo onboarding fixture
+confirmed Load sample agent creates a real agent and redirects to Overview.
+Empty and loaded dashboards passed axe at 375 and 1440 after fixing invalid empty
+sidebar list markup. A login logo accessible-name mismatch was also corrected.
+
+TB-060 now formats FastAPI validation arrays into field-specific messages, capped
+at three issues, without exposing submitted input. Two parser tests cover valid,
+malformed and oversized issue arrays. Web tests now total 23. The step-limit
+addition brings API tests to 150. Current audit changes remain local commits.
+
+Audit browser evidence is local at
+/Users/samanpandey/.codex/visualizations/2026/12/13/01a26daa-353d-72e2-9e73-649a9bb3437b/audit-demo/report.md.
+No sessions, credentials or fixture databases are retained as project assets.
+No automatic demo retention cleanup was added. The policy text correction has
+not received legal review. Legacy shared demo data requires a separately reviewed
+retention/deletion decision.
+
+Final login browser scans passed axe with no overflow at 375 and 1440. The initial
+accessible-name finding is resolved. All final scanned surfaces have no remaining
+non-exempt axe findings. Shared demo rows were retained, and no production changes
+or Conduit/Gemini validation were performed.

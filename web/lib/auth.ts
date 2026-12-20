@@ -151,7 +151,7 @@ export const auth = betterAuth({
   databaseHooks: {
     user: {
       create: {
-        // Demo users get the demo role and the shared seeded workspace.
+        // Demo users get a workspace marker; the API isolates their data by subject.
         before: async (user) => {
           if ((user as { isAnonymous?: boolean }).isAnonymous) {
             return {

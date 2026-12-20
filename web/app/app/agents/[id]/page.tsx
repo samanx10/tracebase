@@ -50,7 +50,7 @@ async function Agent({ params }: Pick<PageProps<"/app/agents/[id]">, "params">) 
       <PageHeader
         eyebrow={live ? <><LiveStatus /> <span className="font-mono">v{live.number}</span></> : null}
         title={<span className="wrap-anywhere">{agent.name}</span>}
-        description={user.isDemo ? "Changes affect everyone in this shared demo. Use sample data only." : null}
+        description={user.isDemo ? "This demo belongs to your anonymous identity. Use sample data only." : null}
         actions={
           live ? (
             <NewVersionDialog

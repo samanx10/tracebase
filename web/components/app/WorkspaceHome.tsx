@@ -33,7 +33,7 @@ export async function WorkspaceHome({ user, sampleError }: Props) {
   const header = (
     <PageHeader
       title="Overview"
-      actions={user.isDemo ? <Tag>Demo · resets nightly</Tag> : null}
+      actions={user.isDemo ? <Tag>Demo · sample data only</Tag> : null}
     />
   );
 

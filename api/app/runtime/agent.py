@@ -184,6 +184,8 @@ async def _loop(
             return _failed("budget_exceeded", "Run token budget exhausted")
         pending = checkpoint.pending_calls(cp.messages)
         if pending:
+            if cp.step >= version["max_steps"]:
+                return _failed("max_steps_exceeded", "No step remains to interpret tool results")
             for index, call in pending:
                 tool = tools.get(call.name)
                 decision = {"approval": "auto"}
@@ -279,7 +281,7 @@ async def _loop(
             try:
                 return Outcome("succeeded", output=parse_triage(turn.text).model_dump())
             except InvalidOutput as exc:
-                if cp.output_retries >= MAX_OUTPUT_RETRIES:
+                if cp.output_retries >= MAX_OUTPUT_RETRIES or cp.step >= version["max_steps"]:
                     return _failed("invalid_output", str(exc))
                 cp.output_retries += 1
                 cp.messages.append(

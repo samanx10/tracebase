@@ -124,7 +124,7 @@ async function AgentLinks() {
   if (!user?.workspaceId) return null;
   const result = await apiGet<{ agents: Agent[] }>("/agents");
   if (!result.ok || result.data.agents.length === 0) {
-    return <p className="px-2 text-xs text-dim">No agents yet</p>;
+    return <SidebarMenuItem className="px-2 text-xs text-dim">No agents yet</SidebarMenuItem>;
   }
   return result.data.agents.map((agent) => (
     <NavLink
@@ -143,7 +143,7 @@ async function AccountMenu() {
   return (
     <UserMenu
       name={user.isDemo ? "Demo session" : user.name}
-      detail={user.isDemo ? "Resets every night" : (user.email ?? "")}
+      detail={user.isDemo ? "Sample data only" : (user.email ?? "")}
       image={user.image}
       signOut={signOut}
     />

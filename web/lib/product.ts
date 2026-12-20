@@ -10,7 +10,7 @@ export const product = {
   workspaceClaim: "project",
   /** `aud` on JWTs minted for this product's FastAPI service. */
   apiAudience: "tracebase-api",
-  /** Workspace every demo user lands in (seeded, reset nightly). */
+  /** Auth workspace marker for demos. API data is isolated by anonymous identity. */
   demoWorkspace: "demo",
   onboarding: {
     nameStep: {

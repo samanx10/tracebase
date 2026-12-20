@@ -85,7 +85,7 @@ export default function PrivacyPage() {
       <h2>Data retention and deletion</h2>
       <p>
         We keep account and project data while your account is active. Sessions expire after 7 days without use.
-        Demo accounts and the demo workspace are reset every night. Rate-limit records hold only an IP address and a request count, and are used for nothing else. To
+        Demo data is stored without a scheduled nightly reset. Use sample tickets only. Rate-limit records hold only an IP address and a request count, and are used for nothing else. To
         delete your account and everything in it, email <a href={`mailto:${email}`}>{email}</a> from the address on
         your account.
       </p>

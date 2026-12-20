@@ -3,6 +3,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { Suspense } from "react";
 
+import { loadSampleAgent } from "@/app/app/run-actions";
 import { AuthShell } from "@/components/auth/AuthShell";
 import { NameWorkspaceForm } from "@/components/auth/NameWorkspaceForm";
 import { product } from "@/lib/product";
@@ -29,7 +30,7 @@ async function Onboarding({ searchParams }: Pick<PageProps<"/onboarding">, "sear
   const user = await requireUser("/onboarding");
   const { step } = await searchParams;
 
-  // Demo users arrive with the seeded workspace; nothing to set up.
+  // Demo users arrive with a workspace marker and can load their sample from Overview.
   if (user.isDemo) redirect("/app");
 
   if (step === "sample" && user.workspaceId) {
@@ -84,13 +85,14 @@ function SampleStep() {
       <h1 className="mt-2 text-xl font-semibold tracking-tight text-fg">{sampleStep.title}</h1>
       <p className="mt-2 text-sm text-muted">{sampleStep.description}</p>
       <div className="mt-8 flex flex-col gap-3">
-        {/* STUB (Day 1): seeding needs the API (Day 2). /app explains what's missing. */}
-        <Link
-          href="/app?sample=requested"
-          className="inline-flex h-11 items-center justify-center rounded-sm bg-accent px-4 text-sm font-medium text-on-accent transition-colors duration-150 hover:bg-fg"
-        >
-          {sampleStep.action}
-        </Link>
+        <form action={loadSampleAgent}>
+          <button
+            type="submit"
+            className="inline-flex h-11 w-full items-center justify-center rounded-sm bg-accent px-4 text-sm font-medium text-on-accent transition-colors duration-150 hover:bg-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+          >
+            {sampleStep.action}
+          </button>
+        </form>
         <Link
           href="/app"
           className="inline-flex min-h-11 items-center justify-center self-center rounded-sm px-3 text-sm text-muted underline-offset-4 hover:text-fg hover:underline"

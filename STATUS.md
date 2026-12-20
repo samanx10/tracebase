@@ -31,7 +31,7 @@ _Updated 2026-12-13 (Phase D local approval flow implemented)._
 | Area | Level | Where it stands |
 | --- | --- | --- |
 | Auth (Google, GitHub, email + password, demo) | R | Better Auth, enumeration-safe, rate-limited, verified-email linking. Tested in the browser locally |
-| API tests | N | 145 pytest tests against real Postgres (schema constraints and status transitions, every failure path above, crash and resume, project isolation, demo caps) |
+| API tests | N | 150 pytest tests against real Postgres (schema constraints and status transitions, every failure path above, crash and resume, project isolation, demo caps) |
 | Types and lint | N | ruff + pyright (app, tests and benchmarks, 0 errors) |
 | App UI | N | Overview with review queue and recent tickets, run decisions and trace, version editor, evals and per-version latency comparison |
 | CI | N | `.github/workflows/ci.yml`: API lint, format, types, tests on Postgres 17; web lint, types, tests, build; both images build. Passed at b15d576, before the Phase A closeout |
@@ -42,6 +42,7 @@ _Updated 2026-12-13 (Phase D local approval flow implemented)._
 
 Audit remediation is tracked in `docs/AUDIT-PROGRESS.md`. Paid-model reservations now
 cover all callers. Database blips retry, and exhausted evals close child runs.
+Signal-aware shutdown releases blocked jobs. Anonymous API data is isolated by identity.
 
 1. Conduit integration, remote tool grants and audit correlation are pending. The local
    reset simulation never modifies accounts.

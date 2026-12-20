@@ -81,7 +81,7 @@ def test_review_scope(client, caller):
         caller.act_as(project=project, role=role, sub="another")
         assert not client.get("/approvals").json()["approvals"]
         assert client.post(url, json={"decision": "approved"}).status_code == 404
-    assert not client.get(f"/runs/{rid}").json()["can_review"]
+    assert client.get(f"/runs/{rid}").status_code == 404
     caller.act_as(project="demo", role="demo", sub=user.sub)
     assert client.post(url, json={"decision": "denied"}).is_success
 

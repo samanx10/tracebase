@@ -30,7 +30,9 @@ def require_scope(principal: Annotated[Principal, Depends(current_principal)]) -
     if not principal.workspace:
         # Signed in but no project yet (onboarding not finished).
         raise HTTPException(status.HTTP_403_FORBIDDEN, "No project. Finish onboarding first.")
-    return Scope(project=principal.workspace, user=principal.sub, role=principal.role)
+    # Anonymous identities share an auth workspace marker, not product data.
+    project = f"demo_{principal.sub}" if principal.role == "demo" else principal.workspace
+    return Scope(project=project, user=principal.sub, role=principal.role)
 
 
 Pool = Annotated[DbPool, Depends(get_pool)]

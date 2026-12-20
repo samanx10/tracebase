@@ -209,7 +209,7 @@ def test_a_model_that_never_answers_hits_max_steps(client):
     result = run(client, load_sample(client)["id"])
     assert result["status"] == "failed" and result["error_code"] == "max_steps_exceeded"
     kinds = [s["kind"] for s in result["spans"]]
-    assert kinds.count("llm") == 6 and kinds.count("tool") == 6
+    assert kinds.count("llm") == 6 and kinds.count("tool") == 5
 
 
 def test_model_errors_fail_the_run_with_the_reason(client):

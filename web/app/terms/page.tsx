@@ -26,12 +26,12 @@ export default function TermsPage() {
       </p>
       <p>
         The public demo is capped: a limited number of runs per demo session and a daily spending limit across all
-        demo users. Demo data is reset every night.
+        paid model callers. Demo data has no scheduled nightly reset. Use sample tickets only.
       </p>
 
       <h2>Your account</h2>
       <p>
-        You sign in with Google or GitHub, and you&apos;re responsible for keeping that account secure. If you think
+        You can sign in with Google, GitHub, or email and password. You&apos;re responsible for keeping your account secure. If you think
         your account has been compromised, tell us right away.
       </p>
 
