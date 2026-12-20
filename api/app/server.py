@@ -34,8 +34,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.pool = pool
         app.state.models = worker.build_models(settings)
         app.state.progress = progress.Progress()
+        app.state.shutdown = asyncio.Event()
         listener = asyncio.create_task(app.state.progress.listen(settings.database_url))
-        stop = asyncio.Event()
+        stop = app.state.shutdown
         background = None
         if settings.worker_enabled:
             embedded = worker.from_settings(pool, app.state.models, settings)
@@ -44,6 +45,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             yield
         finally:
             stop.set()
+            app.state.progress.close()
             if background is not None:
                 await background
             listener.cancel()

@@ -51,3 +51,11 @@ and Pyright. Seven new regression cases cover paid-caller limits, connection-bli
 recovery and run/eval exhaustion accounting. No schema migration was needed.
 The audit source remains an untracked user document, while AUDIT-PROGRESS.md is
 the maintained remediation ledger. Remaining findings are explicitly open.
+
+Shutdown remediation for TB-002/TB-010 is verified locally. The API entrypoint now
+signals the worker and closes progress subscriptions at signal receipt. Both
+local execution and Docker use this entrypoint, with a bounded HTTP drain and a
+six-second worker grace. A regression test exercised a real HTTP stream and a blocked model, then verified
+shutdown within five seconds and job handback without consuming an attempt.
+Use python -m app.serve in deployments to retain the signal hook. The raw uvicorn
+entrypoint cannot notify the embedded worker at signal receipt.

@@ -24,6 +24,13 @@ class Progress:
     def __init__(self) -> None:
         self.waiters: dict[str, set[asyncio.Event]] = {}
         self.ready = asyncio.Event()
+        self.closed = False
+
+    def close(self) -> None:
+        self.closed = True
+        for listeners in self.waiters.values():
+            for changed in listeners:
+                changed.set()
 
     async def listen(self, url: str) -> None:
         while True:
@@ -70,7 +77,7 @@ async def stream(
         listeners.add(changed)
         previous = None
         try:
-            while True:
+            while not progress.closed:
                 changed.clear()
                 # Subscribe before the snapshot so updates cannot fall in the gap.
                 state = await read()

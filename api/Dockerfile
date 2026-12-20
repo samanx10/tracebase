@@ -25,7 +25,7 @@ COPY migrations ./migrations
 RUN useradd --system --uid 10001 tracebase
 USER tracebase
 
-# Cloud Run sends traffic to $PORT (8080 by default). Linux uses uvicorn's default event
-# loop, which psycopg's async driver supports (the Windows-only app.serve isn't needed).
+# Use the same signal-aware entrypoint locally and on Cloud Run.
 EXPOSE 8080
-CMD ["sh", "-c", "exec uvicorn app.server:app --host 0.0.0.0 --port ${PORT:-8080} --proxy-headers --forwarded-allow-ips='*'"]
+ENV HOST=0.0.0.0 PORT=8080 FORWARDED_ALLOW_IPS=*
+CMD ["python", "-m", "app.serve"]

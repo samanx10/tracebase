@@ -50,7 +50,7 @@ class Settings(BaseSettings):
     # A job whose worker stops heartbeating is resumed by another after this long.
     job_lease_seconds: int = 30
     # Cloud Run allows 10 s between SIGTERM and SIGKILL.
-    worker_shutdown_grace_seconds: float = 8.0
+    worker_shutdown_grace_seconds: float = 6.0
 
 
 @lru_cache

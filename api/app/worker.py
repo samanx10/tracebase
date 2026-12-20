@@ -151,6 +151,9 @@ class Worker:
                 except Exception:
                     log.exception("claim failed")
             if lease is not None:
+                if stop.is_set():
+                    await queue.release(self.pool, lease)
+                    break
                 self._start(lease)
                 continue  # there may be more due: claim again before sleeping
             with contextlib.suppress(TimeoutError):

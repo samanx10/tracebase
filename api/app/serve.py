@@ -7,17 +7,36 @@ This entrypoint pins the selector loop everywhere, so local dev works on any OS.
 
 import asyncio
 import os
+from types import FrameType
 
 import uvicorn
+from fastapi import FastAPI
+
+from app.server import app
+
+
+class Server(uvicorn.Server):
+    def __init__(self, config: uvicorn.Config, application: FastAPI):
+        super().__init__(config)
+        self.application = application
+
+    def handle_exit(self, sig: int, frame: FrameType | None) -> None:
+        super().handle_exit(sig, frame)
+        if hasattr(self.application.state, "shutdown"):
+            self.application.state.shutdown.set()
+            self.application.state.progress.close()
 
 
 def main() -> None:
     config = uvicorn.Config(
-        "app.server:app",
+        app,
         host=os.environ.get("HOST", "127.0.0.1"),
         port=int(os.environ.get("PORT", "8000")),
+        timeout_graceful_shutdown=1,
+        proxy_headers=True,
+        forwarded_allow_ips=os.environ.get("FORWARDED_ALLOW_IPS", "127.0.0.1"),
     )
-    asyncio.run(uvicorn.Server(config).serve(), loop_factory=asyncio.SelectorEventLoop)
+    asyncio.run(Server(config, app).serve(), loop_factory=asyncio.SelectorEventLoop)
 
 
 if __name__ == "__main__":
