@@ -8,7 +8,7 @@ landing-page claims only use steps at **R** or above.
 **N** naive: a real implementation with known gaps. **R** real: production-shaped, tested on its
 failure paths. **H** hardened: measured, load- and failure-tested.
 
-_Updated 2026-12-13 (Phase D local approval flow implemented)._
+_Updated 2026-12-22 (Phase 5: Conduit tools over MCP, held calls approved in Conduit, joint local stack; branch `phase-5`, uncommitted)._
 
 ## Release loop (F1–F11)
 
@@ -36,6 +36,7 @@ _Updated 2026-12-13 (Phase D local approval flow implemented)._
 | App UI | N | Overview with review queue and recent tickets, run decisions and trace, version editor, evals and per-version latency comparison |
 | CI | N | `.github/workflows/ci.yml`: API lint, format, types, tests on Postgres 17; web lint, types, tests, build; both images build. Passed at b15d576, before the Phase A closeout |
 | Deploy | N | Live on Cloud Run (web at tracebase.samanp.xyz) via `deploy/gcp/*.sh`. The queue worker runs inside the API process, so the API keeps `--no-cpu-throttling` |
+| Conduit integration | N | _2026-12-22, Phase 5._ A project connects one Conduit agent (Settings: gateway URL, web URL for links, client id, secret sealed with AES-256-GCM like model keys, write-only; Test lists the granted tools). Versions list Conduit tools as `conduit.<tool>` and freeze their specs when saved; models see `conduit__<tool>`. Calls go over MCP (stateless JSON-RPC, cached client-credentials token, one refresh on 401) with the run id as `trace_id`; spans carry Conduit's audit id, decision and round trip, and link to Conduit's audit filtered to the run. Refusals reach the model as tool errors. Approval happens in Conduit only: a `PENDING_APPROVAL` parks the run, the worker polls `get_call_status` (5 s doubling to 60 s, never re-sends the call), and resumes with the result, a `REJECTED` error (rejected or expired), or `conduit_stuck` (approved but not run for a minute). Evals replay recorded Conduit results only; an unrecorded call is `replay_mismatch`. Offline demo: the fake model follows a planted instruction in retrieved text, so Conduit's hold is visible without a model key. 16 tests against a stand-in gateway plus an opt-in live test against the real one (`CONDUIT_LIVE`, passes). Joint stack: `deploy/joint/up.sh`. Measured locally (joint stack in Docker Desktop on a Mac, 100 paced `search_documents` calls, `benchmarks/conduit_latency.py`): client round trip p50 8.70 ms / p95 10.82 ms, of which Conduit's gateway is p50 2.87 ms and its pipeline excl. execute p50 1.36 ms. **Gap:** cancelling a run here leaves the hold pending in Conduit; Conduit tool specs aren't part of the version hash |
 | Budget alert | S | Created by `setup.sh`; not re-checked since deploy |
 
 ## Known gaps, worst first
@@ -44,8 +45,8 @@ Audit remediation is tracked in `docs/AUDIT-PROGRESS.md`. Paid-model reservation
 cover all callers. Database blips retry, and exhausted evals close child runs.
 Signal-aware shutdown releases blocked jobs. Anonymous API data is isolated by identity.
 
-1. Conduit integration, remote tool grants and audit correlation are pending. The local
-   reset simulation never modifies accounts.
+1. Conduit integration runs locally only (joint compose stack); hosting is deferred. The
+   local `reset_password` is still a simulation; Conduit's acts on its mock accounts.
 2. Streaming was verified through the standalone web server and API locally. Cloud Run
    streaming and real provider timing remain unverified. Apply migrations through 009 before starting the new workers.
 3. Durability hasn't been exercised on the deployed service yet (the `kill -9` test ran locally).

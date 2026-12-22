@@ -1,2 +1,5 @@
 # Local deployment credentials
 /deploy/gcp/.db-password
+
+# Joint local stack: generated dev keys
+/deploy/joint/.joint.env

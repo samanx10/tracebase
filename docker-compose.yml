@@ -66,9 +66,15 @@ services:
       TRACEBASE_INSECURE_DEV_SECRETS: "true"
       # Lets a local Ollama / LM Studio / vLLM serve as an OpenAI-compatible provider.
       MODEL_BASE_URL_ALLOW_PRIVATE: "true"
+      # Lets a project connect to a Conduit on this machine (deploy/joint): enter
+      # http://host.docker.internal:8001 as the gateway URL in Settings.
+      CONDUIT_URL_ALLOW_PRIVATE: "true"
       # Optional: Vertex AI as a server-side provider needs GOOGLE_CLOUD_PROJECT and ADC.
     ports:
       - "127.0.0.1:8000:8080"
+    # host.docker.internal on Linux too (Docker Desktop provides it already).
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       migrate:
         condition: service_completed_successfully

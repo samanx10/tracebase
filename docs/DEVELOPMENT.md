@@ -359,3 +359,28 @@ An interrupted paid call with exhausted uncertain allowance uses usage_unknown
 and also interrupts the eval. Adapter BudgetExceeded means generation did not
 consume tokens, so its monetary reservation and dispatch allowance are released.
 Provider refusal classification and transient provider retries remain pending.
+
+## Conduit tools
+
+Phase 5 (plan: `docs/PHASE-5-PLAN.md`; Conduit's side: its `docs/TRACEBASE.md`).
+
+- **Both products locally:** `deploy/joint/up.sh` builds and starts Conduit (`../conduit`, or
+  `CONDUIT_DIR`) and Tracebase with their compose `full` profiles, and waits for all four
+  services. Dev keys are generated once into `deploy/joint/.joint.env` (git-ignored).
+  `deploy/joint/up.sh seed <tenant>` creates a Conduit agent with grants and prints its
+  credentials once. `deploy/joint/down.sh [-v]` stops both.
+- **Connect:** Settings → Conduit. From the API container, the gateway is
+  `http://host.docker.internal:8001`; the web URL `http://localhost:3001` is used for links
+  only. Private gateway URLs need `CONDUIT_URL_ALLOW_PRIVATE=true` (set in compose).
+- **Names:** versions store `conduit.<tool>`; models, spans, tool executions, cases and
+  approvals use `conduit__<tool>` (providers reject dots). The UI shows the dotted form.
+- **Held calls:** `approvals.source = 'conduit'`, polled by the worker (`app/conduit/holds.py`).
+  Tracebase's approve and deny buttons refuse them; cancelling the run is allowed.
+- **Tests:** `tests/test_conduit.py` uses a stand-in gateway. The live story against a real
+  gateway: `CONDUIT_LIVE=<json with url, client_id, client_secret, admin_token> uv run pytest
+  tests/test_conduit_live.py`.
+- **Latency:** `uv run python -m benchmarks.conduit_latency --client-id … --client-secret …`
+  (same client as the run loop; per-stage timings read from Conduit's audit rows). Calls
+  are paced at `--per-minute 100` so the gateway's default limit (120/min, burst 20)
+  never refuses one. An agent for it: `docker exec conduit-p5-gateway-1 seed-agent
+  -tenant <workspace> -grants search_documents` (prints the secret once).
