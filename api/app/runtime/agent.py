@@ -20,6 +20,9 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import PoolTimeout
 from pydantic import ValidationError
 
+from app.conduit import ConduitHub, ConduitUnavailable, model_name, remote_name
+from app.conduit.client import Hold
+from app.conduit.holds import park as park_conduit_hold
 from app.config import get_settings
 from app.db import DbPool, one
 from app.queue import Lease, LeaseLost, fenced
@@ -34,6 +37,7 @@ from app.runtime.model import (
     SpendLimitExceeded,
     ToolCall,
     ToolResultMessage,
+    ToolSpec,
     UserMessage,
 )
 from app.runtime.pricing import cost_usd
@@ -61,6 +65,26 @@ def _failed(code: str, message: str) -> Outcome:
     return Outcome("failed", error_code=code, error_message=message[:500])
 
 
+@dataclass(frozen=True)
+class RemoteTool:
+    """A Conduit tool as the version snapshotted it. Conduit decides risk and approval."""
+
+    spec: ToolSpec
+    remote: str
+    risk: str
+
+
+def conduit_tools(version: dict[str, Any]) -> dict[str, RemoteTool]:
+    """The version's Conduit tools by model-facing name (`conduit__<tool>`)."""
+    out: dict[str, RemoteTool] = {}
+    for name, snap in (version.get("tool_specs") or {}).items():
+        if name not in version["tools"]:
+            continue
+        spec = ToolSpec(model_name(name), snap.get("description", ""), snap["parameters"])
+        out[spec.name] = RemoteTool(spec, remote_name(name), snap.get("risk", "high"))
+    return out
+
+
 async def execute_run(pool: DbPool, models: ModelRouter, run_id: str, lease: Lease) -> None:
     """Runs, or resumes, one run. A no-op for a run that already finished."""
     async with fenced(pool, lease) as conn:
@@ -74,7 +98,7 @@ async def execute_run(pool: DbPool, models: ModelRouter, run_id: str, lease: Lea
         if claimed is None:
             return
         cur = await conn.execute(
-            "SELECT number, system_prompt, model, tools, max_steps FROM agent_versions"
+            "SELECT number, system_prompt, model, tools, max_steps, tool_specs FROM agent_versions"
             " WHERE id = %s",
             (claimed["version_id"],),
         )
@@ -214,7 +238,8 @@ async def _loop(
     project, creator = owner
 
     tools = {name: REGISTRY[name] for name in version["tools"] if name in REGISTRY}
-    specs = [t.spec for t in tools.values()]
+    remote = conduit_tools(version)
+    specs = [t.spec for t in tools.values()] + [r.spec for r in remote.values()]
 
     async def save() -> None:
         async with fenced(pool, lease) as conn:
@@ -246,17 +271,36 @@ async def _loop(
                             decision = {"approval": "invalid_args"}
                         else:
                             decision = await review(pool, lease, cp, index, call)
+                rtool = remote.get(call.name)
+                if rtool and recorded is None and lease.eval_id:
+                    # Evals replay recorded Conduit calls only: none is ever made live, so an
+                    # eval leaves no audit rows and no held calls in Conduit.
+                    recorded = {}
+                held: Hold | None = None
                 async with spans.span(
                     kind="tool", name=f"tool.{call.name}", input=call.args
                 ) as span:
-                    if recorded is None:
+                    if recorded is None and rtool is not None:
+                        result, held = await _run_remote(
+                            pool,
+                            lease,
+                            run_id,
+                            span,
+                            cp,
+                            rtool,
+                            index,
+                            call,
+                            models.conduit,
+                            project,
+                        )
+                    elif recorded is None:
                         span.attrs.update(decision)
                         result = await _run_tool(pool, lease, run_id, span, cp, tools, index, call)
                     else:
                         entry = recorded.get(f"{cp.step}:{index}")
                         if (
                             not entry
-                            or call.name not in tools
+                            or (call.name not in tools and call.name not in remote)
                             or entry["tool"] != call.name
                             or entry["args"] != call.args
                         ):
@@ -268,8 +312,12 @@ async def _loop(
                             )
                         span.status = "ok" if entry["ok"] else "error"
                         span.attrs["case_replay"] = True
+                        if rtool is not None:
+                            span.attrs["source"] = "conduit"
                         result = ToolResultMessage(call, entry["result"])
                     span.output = result.result
+                if held is not None:
+                    await park_conduit_hold(pool, lease, cp, index, call, held)
                 cp.messages.append(result)
             await save()
             continue
@@ -388,6 +436,77 @@ async def _loop(
                 )
         # The turn is durable before any tool it asked for runs.
         await save()
+
+
+async def _run_remote(
+    pool: DbPool,
+    lease: Lease,
+    run_id: str,
+    span: Span,
+    cp: Checkpoint,
+    tool: RemoteTool,
+    index: int,
+    call: ToolCall,
+    hub: ConduitHub | None,
+    project: str,
+) -> tuple[ToolResultMessage, Hold | None]:
+    """Calls a Conduit tool, or replays its recorded outcome. Never asks Tracebase's
+    approval gate: Conduit decides, and a held call comes back as a Hold to park on."""
+    span.attrs.update(source="conduit", risk=tool.risk, conduit_tool=tool.remote)
+    span.status = "error"
+    prior = await executions.begin(pool, lease, run_id, cp.step, index, call)
+    if prior.state == "done" and prior.result is not None:
+        span.attrs["replayed"] = True
+        async with pool.connection() as conn:
+            cur = await conn.execute(
+                "SELECT external_call_id, decision, audit_id FROM approvals"
+                " WHERE run_id = %s AND step = %s AND call_index = %s AND source = 'conduit'",
+                (run_id, cp.step, index),
+            )
+            hold = await cur.fetchone()
+        if hold:
+            span.attrs.update(
+                call_id=hold["external_call_id"],
+                conduit_decision=hold["decision"],
+                audit_id=hold["audit_id"],
+            )
+        span.status = "ok" if prior.ok else "error"
+        return ToolResultMessage(call, prior.result), None
+    # `unknown` (the worker died mid-call) is safe to send again: a read repeats, and a
+    # write Conduit holds returns the same call_id while the hold is pending.
+    if prior.state == "unknown":
+        span.attrs["outcome_unknown"] = True
+
+    result: dict[str, Any]
+    ok = False
+    try:
+        if hub is None:
+            raise ConduitUnavailable(
+                "conduit_disabled",
+                "Conduit tools are disabled on this server (TRACEBASE_SECRETS_KEY is unset).",
+            )
+        connection = await hub.connection(pool, project)
+        if connection is None:
+            raise ConduitUnavailable(
+                "conduit_not_connected", "This project has no Conduit connection."
+            )
+        out = await hub.client.call(connection, tool.remote, call.args, trace_id=run_id)
+    except ConduitUnavailable as exc:
+        span.attrs["error"] = exc.code
+        result = {"error": exc.code, "message": exc.message, "tool": call.name}
+    else:
+        span.attrs.update(latency_ms=out.latency_ms, conduit_decision=out.decision)
+        if out.audit_id is not None:
+            span.attrs["audit_id"] = out.audit_id
+        if out.hold is not None:
+            # Held: the execution stays `started`; the poller writes its outcome.
+            span.status = "ok"
+            span.attrs.update(held=True, call_id=out.hold.call_id)
+            return ToolResultMessage(call, out.result), out.hold
+        result, ok = out.result, out.ok
+    span.status = "ok" if ok else "error"
+    await executions.finish(pool, lease, run_id, cp.step, index, result, ok)
+    return ToolResultMessage(call, result), None
 
 
 async def _run_tool(

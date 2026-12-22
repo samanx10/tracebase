@@ -52,19 +52,24 @@ async def review(
                 else get_settings().approval_ttl_seconds,
             ),
         )
-        totals = await run_totals(conn, run_id)
-        await conn.execute(
-            "UPDATE runs SET status='waiting_approval',input_tokens=%s,output_tokens=%s,cost_usd=%s"
-            " WHERE id=%s",
-            (totals["input_tokens"], totals["output_tokens"], totals["cost_usd"], run_id),
-        )
-        # Waiting for a human doesn't consume the job's retry allowance.
-        await conn.execute(
-            "UPDATE jobs SET status='waiting_approval', attempts=attempts-1,"
-            " lease_token=NULL, lease_owner=NULL, lease_until=NULL WHERE id=%s",
-            (lease.job_id,),
-        )
+        await park_job(conn, lease, run_id)
     raise ApprovalPending
+
+
+async def park_job(conn: DbConn, lease: Lease, run_id: str) -> None:
+    """Marks the run and its job as waiting for a person and releases the lease."""
+    totals = await run_totals(conn, run_id)
+    await conn.execute(
+        "UPDATE runs SET status='waiting_approval',input_tokens=%s,output_tokens=%s,cost_usd=%s"
+        " WHERE id=%s",
+        (totals["input_tokens"], totals["output_tokens"], totals["cost_usd"], run_id),
+    )
+    # Waiting for a human doesn't consume the job's retry allowance.
+    await conn.execute(
+        "UPDATE jobs SET status='waiting_approval', attempts=attempts-1,"
+        " lease_token=NULL, lease_owner=NULL, lease_until=NULL WHERE id=%s",
+        (lease.job_id,),
+    )
 
 
 async def cancel_waiting(conn: DbConn, run_id: str, reason: str) -> None:
@@ -95,7 +100,8 @@ async def cancel_waiting(conn: DbConn, run_id: str, reason: str) -> None:
 async def expire_pending(pool: DbPool) -> int:
     async with pool.connection() as conn:
         cur = await conn.execute(
-            "SELECT id,run_id FROM approvals WHERE decision='pending'"
+            # Conduit's holds expire in Conduit; app/conduit/holds.py polls them.
+            "SELECT id,run_id FROM approvals WHERE decision='pending' AND source='tracebase'"
             " AND expires_at<=clock_timestamp()"
             " ORDER BY expires_at LIMIT 100 FOR UPDATE SKIP LOCKED"
         )

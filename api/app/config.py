@@ -47,6 +47,9 @@ class Settings(BaseSettings):
     # addresses are refused (the server would call them). Allow for self-hosted
     # Ollama, vLLM or LM Studio on the same network.
     model_base_url_allow_private: bool = False
+    # Lets a project connect to a Conduit on localhost or a private network (local
+    # stacks, docker). Off by default, like model base URLs.
+    conduit_url_allow_private: bool = False
 
     approval_ttl_seconds: int = Field(default=86400, gt=0, le=604800)
     demo_approval_ttl_seconds: int = Field(default=3600, gt=0, le=604800)

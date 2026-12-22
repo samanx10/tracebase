@@ -68,11 +68,17 @@ async def get_run(run_id: RunId, scope: CurrentScope, pool: Pool) -> dict[str, A
         spans = await cur.fetchall()
         cur = await conn.execute(
             "SELECT id,step,call_index,tool,args,requested_at,expires_at,"
-            " decision,decided_at,decided_by"
+            " decision,decided_at,decided_by,source,external_call_id AS call_id,audit_id"
             " FROM approvals WHERE run_id=%s ORDER BY step,call_index",
             (run_id,),
         )
         run["approvals"] = await cur.fetchall()
+        # Where people approve held Conduit calls and read their audit rows (links only).
+        cur = await conn.execute(
+            "SELECT web_url FROM conduit_connections WHERE project_id=%s", (scope.project,)
+        )
+        link = await cur.fetchone()
+        run["conduit_web_url"] = link["web_url"] if link else None
         cur = await conn.execute(
             "SELECT id FROM eval_cases WHERE agent_id=%s AND source_run_id=%s",
             (run["agent_id"], run_id),
@@ -98,7 +104,7 @@ async def pending_approvals(scope: CurrentScope, pool: Pool) -> dict[str, Any]:
     async with pool.connection() as conn:
         cur = await conn.execute(
             """SELECT count(*) OVER () AS total,p.id,p.run_id,p.tool,p.args,
-                      p.requested_at,p.expires_at,
+                      p.requested_at,p.expires_at,p.source,p.external_call_id AS call_id,
                       a.name AS agent_name
                FROM approvals p JOIN runs r ON r.id=p.run_id JOIN agents a ON a.id=r.agent_id
                WHERE r.project_id=%s AND p.decision='pending' AND (NOT %s OR r.created_by=%s)
@@ -122,7 +128,7 @@ async def decide_approval(
 ) -> dict[str, str]:
     async with pool.connection() as conn:
         cur = await conn.execute(
-            """SELECT p.decision
+            """SELECT p.decision, p.source
                FROM approvals p JOIN runs r ON r.id=p.run_id
                WHERE p.id=%s AND r.id=%s AND r.project_id=%s AND (NOT %s OR r.created_by=%s)
                FOR UPDATE OF p""",
@@ -133,6 +139,9 @@ async def decide_approval(
             raise HTTPException(404, "Approval not found")
         if row["decision"] != "pending":
             raise HTTPException(409, "This request has already been reviewed.")
+        if row["source"] == "conduit" and body.decision != "cancelled":
+            # One approval, in one place: Conduit holds the call and decides it.
+            raise HTTPException(409, "Approve or reject this call in Conduit.")
         # Re-read the deadline after acquiring the row lock.
         cur = await conn.execute(
             "SELECT expires_at<=clock_timestamp() AS expired FROM approvals WHERE id=%s",

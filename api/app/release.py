@@ -6,11 +6,12 @@ and only with a compare-and-set, so two people promoting at once can't both win.
 
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, HTTPException, Path, status
+from fastapi import APIRouter, HTTPException, Path, Request, status
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field, model_validator
 
 from app.agents import AgentId, VersionFields, content_hash, equivalent_hashes, rollback_target
+from app.conduit.routes import snapshot
 from app.config import get_settings
 from app.db import DbConn, new_id, one
 from app.deps import CurrentScope, Pool, Scope
@@ -85,10 +86,13 @@ async def _agent_exists(conn: DbConn, scope: Scope, agent_id: str) -> None:
 
 @router.post("/agents/{agent_id}/versions", status_code=status.HTTP_201_CREATED)
 async def create_version(
-    agent_id: AgentId, body: VersionFields, scope: CurrentScope, pool: Pool
+    agent_id: AgentId, body: VersionFields, request: Request, scope: CurrentScope, pool: Pool
 ) -> dict[str, Any]:
     """A new immutable version. It doesn't serve traffic until it's promoted."""
     digest = content_hash(body)
+    async with pool.connection() as conn:
+        # Outside the transaction: this may call Conduit, and must not hold the agent lock.
+        specs = await snapshot(request, conn, scope.project, body.tools)
     async with pool.connection() as conn, conn.transaction():
         # The lock serializes version numbering per agent: max + 1 is safe under it.
         await _lock_agent(conn, scope, agent_id)
@@ -102,8 +106,8 @@ async def create_version(
             raise _conflict(f"Identical to v{same['number']}. Change the prompt, model or tools.")
         cur = await conn.execute(
             "INSERT INTO agent_versions (id, agent_id, number, system_prompt, model, tools,"
-            " max_steps, content_hash, created_by)"
-            " SELECT %s, %s, coalesce(max(number), 0) + 1, %s, %s, %s, %s, %s, %s"
+            " max_steps, content_hash, created_by, tool_specs)"
+            " SELECT %s, %s, coalesce(max(number), 0) + 1, %s, %s, %s, %s, %s, %s, %s"
             " FROM agent_versions WHERE agent_id = %s"
             " RETURNING id, number, model, tools, max_steps, content_hash, created_at",
             (
@@ -115,6 +119,7 @@ async def create_version(
                 body.max_steps,
                 digest,
                 scope.user,
+                Jsonb(specs),
                 agent_id,
             ),
         )

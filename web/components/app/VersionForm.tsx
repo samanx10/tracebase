@@ -21,6 +21,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { type ToolInfo, type ToolsResponse } from "@/lib/conduit";
 import {
   DEFAULT_LEGACY_ALIASES,
   formatModelRef,
@@ -36,7 +37,10 @@ import {
 
 type Base = { number: number; systemPrompt: string; model: string; tools: string[]; maxSteps: number };
 
-const AVAILABLE_TOOLS = ["search_runbooks", "reset_password"];
+const FALLBACK_TOOLS: ToolInfo[] = [
+  { name: "reset_password", description: "", risk: "high", source: "tracebase" },
+  { name: "search_runbooks", description: "", risk: "low", source: "tracebase" },
+];
 
 /** F7. Starts from the live version; saving creates the next immutable version. */
 export function NewVersionDialog({
@@ -44,12 +48,15 @@ export function NewVersionDialog({
   base,
   nextNumber,
   providers,
+  tools,
 }: {
   agentId: string;
   base: Base;
   nextNumber: number;
   /** GET /models/providers for the caller; null if it couldn't be loaded. */
   providers: ProvidersResponse | null;
+  /** GET /tools: Tracebase's own tools and the Conduit agent's grants; null if unavailable. */
+  tools: ToolsResponse | null;
 }) {
   const [open, setOpen] = useState(false);
   // Close on success from the action itself, not from an effect watching its result.
@@ -111,19 +118,8 @@ export function NewVersionDialog({
                 className="border-line-strong bg-bg/60 font-mono"
               />
             </div>
-            <fieldset className="flex flex-col gap-2">
-              <legend className="mb-1.5 text-xs font-medium text-muted">Tools</legend>
-              {AVAILABLE_TOOLS.map((tool) => (
-                <Label key={tool} className="flex h-9 items-center gap-2 font-mono font-normal">
-                  <Checkbox name="tools" value={tool} defaultChecked={base.tools.includes(tool)} />
-                  {tool}
-                </Label>
-              ))}
-            </fieldset>
+            <ToolPicker base={base.tools} tools={tools} />
           </div>
-          <p className="text-xs text-muted">
-            <code>reset_password</code> simulates a reset for an @acme.test user. Each request pauses for review.
-          </p>
           <p role="alert" className="text-sm text-danger empty:hidden">
             {state.error}
           </p>
@@ -140,6 +136,65 @@ export function NewVersionDialog({
         </form>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** Tracebase's tools, then the Conduit agent's grants. Conduit tools are frozen into the version when it's saved. */
+function ToolPicker({ base, tools }: { base: string[]; tools: ToolsResponse | null }) {
+  const local = tools?.tools ?? FALLBACK_TOOLS;
+  const conduit = tools?.conduit;
+  const offered = new Set((conduit?.tools ?? []).map((t) => t.name));
+  // A Conduit tool the live version uses but the agent is no longer granted.
+  const stale = base.filter((name) => name.startsWith("conduit.") && !offered.has(name));
+  return (
+    <div className="flex flex-col gap-4">
+      <fieldset className="flex flex-col gap-1">
+        <legend className="mb-1.5 text-xs font-medium text-muted">Tools</legend>
+        {local.map((tool) => (
+          <ToolOption key={tool.name} tool={tool} checked={base.includes(tool.name)} />
+        ))}
+        <p className="text-xs text-muted">
+          <code>reset_password</code> simulates a reset for an @acme.test user. Each request pauses for review here.
+        </p>
+      </fieldset>
+      <fieldset className="flex flex-col gap-1">
+        <legend className="mb-1.5 text-xs font-medium text-muted">Conduit tools</legend>
+        {conduit?.tools.map((tool) => (
+          <ToolOption key={tool.name} tool={tool} checked={base.includes(tool.name)} />
+        ))}
+        {stale.map((name) => (
+          <ToolOption key={name} tool={{ name, description: "", risk: "low", source: "conduit" }} checked stale />
+        ))}
+        <p className="text-xs text-muted">
+          {conduit?.error ? (
+            <span className="text-warn">Couldn&apos;t list Conduit tools: {conduit.error.message} </span>
+          ) : !conduit?.connected ? (
+            <>No Conduit connection. </>
+          ) : (
+            <>High-risk Conduit calls wait for approval in Conduit, not here. </>
+          )}
+          {!conduit?.connected || conduit.error ? (
+            <Link href={settingsHref("conduit")} className="text-accent underline-offset-4 hover:underline">
+              Connect Conduit in Settings
+            </Link>
+          ) : null}
+        </p>
+      </fieldset>
+    </div>
+  );
+}
+
+function ToolOption({ tool, checked, stale }: { tool: ToolInfo; checked: boolean; stale?: boolean }) {
+  return (
+    <Label className="flex min-h-9 flex-wrap items-center gap-x-2 gap-y-0.5 py-1 font-normal">
+      <Checkbox name="tools" value={tool.name} defaultChecked={checked} />
+      <span className="font-mono">{tool.name}</span>
+      {stale ? (
+        <span className="text-xs text-warn">No longer granted: saving fails until you untick it</span>
+      ) : tool.risk === "high" ? (
+        <span className="text-xs text-warn">{tool.source === "conduit" ? "High risk · Conduit approves" : "High risk · you approve"}</span>
+      ) : null}
+    </Label>
   );
 }
 

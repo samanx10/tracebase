@@ -4,12 +4,14 @@ import hashlib
 import json
 from typing import Annotated, Any
 
-from fastapi import APIRouter, HTTPException, Path, Response, status
+from fastapi import APIRouter, HTTPException, Path, Request, Response, status
 from psycopg import errors
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field, field_validator
 
 from app import sample_agent
+from app.conduit import VERSION_TOOL, is_conduit
+from app.conduit.routes import snapshot
 from app.config import get_settings
 from app.db import DbConn, new_id, one
 from app.deps import CurrentScope, Pool, Scope
@@ -41,7 +43,9 @@ class VersionFields(BaseModel):
     @field_validator("tools")
     @classmethod
     def known_tools(cls, tools: list[str]) -> list[str]:
-        unknown = sorted(set(tools) - REGISTRY.keys())
+        unknown = sorted(
+            t for t in set(tools) - REGISTRY.keys() if not (is_conduit(t) and VERSION_TOOL.match(t))
+        )
         if unknown:
             raise ValueError(f"unknown tools: {', '.join(unknown)}")
         return sorted(set(tools))
@@ -103,6 +107,7 @@ async def _create_agent(
     scope: Scope,
     body: AgentCreate,
     cases: list[dict[str, Any]] | None = None,
+    tool_specs: dict[str, Any] | None = None,
 ) -> str:
     agent_id, version_id = new_id("agt"), new_id("ver")
     async with conn.transaction():
@@ -114,7 +119,8 @@ async def _create_agent(
         )
         await conn.execute(
             "INSERT INTO agent_versions (id, agent_id, number, system_prompt, model, tools,"
-            " max_steps, content_hash, created_by) VALUES (%s, %s, 1, %s, %s, %s, %s, %s, %s)",
+            " max_steps, content_hash, created_by, tool_specs)"
+            " VALUES (%s, %s, 1, %s, %s, %s, %s, %s, %s, %s)",
             (
                 version_id,
                 agent_id,
@@ -124,6 +130,7 @@ async def _create_agent(
                 body.max_steps,
                 content_hash(body),
                 scope.user,
+                Jsonb(tool_specs or {}),
             ),
         )
         for case in cases or []:
@@ -153,10 +160,13 @@ async def list_agents(scope: CurrentScope, pool: Pool) -> dict[str, Any]:
 
 
 @router.post("/agents", status_code=status.HTTP_201_CREATED)
-async def create_agent(body: AgentCreate, scope: CurrentScope, pool: Pool) -> dict[str, Any]:
+async def create_agent(
+    body: AgentCreate, request: Request, scope: CurrentScope, pool: Pool
+) -> dict[str, Any]:
     async with pool.connection() as conn:
+        specs = await snapshot(request, conn, scope.project, body.tools)
         try:
-            agent_id = await _create_agent(conn, scope, body)
+            agent_id = await _create_agent(conn, scope, body, tool_specs=specs)
         except errors.UniqueViolation as exc:
             raise HTTPException(status.HTTP_409_CONFLICT, "An agent with this slug exists") from exc
         return await _require_agent(conn, scope, agent_id)
@@ -185,6 +195,38 @@ async def load_sample_agent(scope: CurrentScope, pool: Pool, response: Response)
             response.status_code = status.HTTP_200_OK
         agent = await _require_agent(conn, scope, agent_id)
     return {**agent, "sample_ticket": sample_agent.SAMPLE_TICKET}
+
+
+@router.post("/agents/sample/conduit", status_code=status.HTTP_201_CREATED)
+async def load_conduit_sample_agent(
+    request: Request, scope: CurrentScope, pool: Pool, response: Response
+) -> dict[str, Any]:
+    """Idempotent. Needs this project's Conduit agent to be granted the sample's tools."""
+    body = AgentCreate(
+        name=sample_agent.CONDUIT_NAME,
+        slug=sample_agent.CONDUIT_SLUG,
+        system_prompt=sample_agent.CONDUIT_SYSTEM_PROMPT,
+        model=get_settings().sample_agent_model,
+        tools=sample_agent.CONDUIT_TOOLS,
+        max_steps=sample_agent.MAX_STEPS,
+    )
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "SELECT id FROM agents WHERE project_id = %s AND slug = %s",
+            (scope.project, sample_agent.CONDUIT_SLUG),
+        )
+        existing = await cur.fetchone()
+        if existing:
+            response.status_code = status.HTTP_200_OK
+            agent_id = existing["id"]
+        else:
+            specs = await snapshot(request, conn, scope.project, body.tools)
+            try:
+                agent_id = await _create_agent(conn, scope, body, tool_specs=specs)
+            except errors.UniqueViolation:
+                raise HTTPException(status.HTTP_409_CONFLICT, "Created concurrently") from None
+        agent = await _require_agent(conn, scope, agent_id)
+    return {**agent, "sample_ticket": sample_agent.CONDUIT_SAMPLE_TICKET}
 
 
 async def rollback_target(

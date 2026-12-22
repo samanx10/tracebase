@@ -81,14 +81,16 @@ class KeyBody(BaseModel):
         return key
 
 
-async def _check_base_url(url: str) -> str:
+async def _check_base_url(url: str, *, allow_private: bool | None = None) -> str:
     """Refuse URLs that would make this server call itself or its private network."""
+    if allow_private is None:
+        allow_private = get_settings().model_base_url_allow_private
     parts = urlsplit(url.strip())
     if parts.scheme not in ("https", "http") or not parts.hostname:
         raise ApiError(422, "invalid_base_url", "base_url must be an http(s) URL with a host.")
     if parts.username or parts.password:
         raise ApiError(422, "invalid_base_url", "base_url must not contain credentials.")
-    if get_settings().model_base_url_allow_private:
+    if allow_private:
         return url.strip().rstrip("/")
     if parts.scheme != "https":
         raise ApiError(422, "invalid_base_url", "base_url must use https.")

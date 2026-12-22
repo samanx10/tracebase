@@ -22,6 +22,8 @@ import signal
 import socket
 
 from app import queue
+from app.conduit import ConduitClient, ConduitHub
+from app.conduit.holds import poll_due
 from app.config import Settings, get_settings
 from app.db import DbPool, create_pool, new_id
 from app.keys import KeyStore, SecretBox
@@ -75,6 +77,8 @@ def build_models(settings: Settings, keys: KeyStore | None = None) -> ModelRoute
         clients,
         factories=provider_factories(),
         keys=keys.resolve if keys else None,
+        # Conduit secrets are sealed with the same box as model keys.
+        conduit=ConduitHub(keys.box, ConduitClient()) if keys else None,
         byok_disabled_reason=None
         if keys
         else "Model keys are disabled on this server (TRACEBASE_SECRETS_KEY is unset)."
@@ -179,6 +183,11 @@ class Worker:
                 await expire_pending(self.pool)
             except Exception:
                 log.exception("approval expiry failed")
+            if self.models.conduit is not None:
+                try:
+                    await poll_due(self.pool, self.models.conduit)
+                except Exception:
+                    log.exception("polling Conduit holds failed")
             if stop.is_set():
                 break
             lease = None

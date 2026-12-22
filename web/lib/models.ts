@@ -96,7 +96,7 @@ export function keyScopeLabel(scope: string | null | undefined, provider?: strin
   return null;
 }
 
-export type SettingsTarget = "keys" | "spend";
+export type SettingsTarget = "keys" | "spend" | "conduit";
 
 export type RunErrorInfo = {
   title: string;

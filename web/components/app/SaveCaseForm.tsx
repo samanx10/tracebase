@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { toolLabel } from "@/lib/conduit";
 import { CATEGORIES, type Category } from "@/lib/release";
 
 /**
@@ -65,7 +66,7 @@ export function SaveCaseForm({ agentId, runId, suggested, recordedTools }: SaveC
           {recordedTools.map((name) => (
             <label key={name} className="flex min-h-9 items-center gap-2 font-mono text-xs">
               <input type="checkbox" name="required" value={name} />
-              {name}
+              {toolLabel(name)}
             </label>
           ))}
         </fieldset>

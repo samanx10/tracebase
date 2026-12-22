@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
 
 import { apiDelete, apiPost, apiPut, type ApiResult } from "@/lib/api";
 import {
@@ -12,6 +13,7 @@ import {
   type SpendResponse,
   type VerifyResult,
 } from "@/lib/models";
+import type { ConduitConnection, ConduitTestResult } from "@/lib/conduit";
 import { requireActionUser } from "@/lib/session";
 
 export type SettingsState = { error: string | null; done?: boolean; message?: string };
@@ -94,4 +96,65 @@ export async function saveSpendCap(_prev: SettingsState, form: FormData): Promis
   if (!result.ok) return failure(result);
   revalidatePath("/app/settings");
   return { error: null, done: true, message: parsed.cap === null ? "No cap. Paid turns are not limited by Tracebase." : "Cap saved." };
+}
+
+// ---------------------------------------------------------------- Conduit
+
+function conduitFailure(result: Extract<ApiResult<unknown>, { ok: false }>): SettingsState {
+  if (result.code === "demo_read_only") return { error: "Demo sessions are read-only here. Sign in to connect Conduit." };
+  if (result.code === "conduit_disabled") return { error: "This server can't store Conduit credentials yet. Its operator needs to set TRACEBASE_SECRETS_KEY." };
+  if (result.code === "invalid_base_url") return { error: `${result.error} For a local Conduit, the operator sets CONDUIT_URL_ALLOW_PRIVATE=true.` };
+  return { error: result.error };
+}
+
+export async function saveConduit(_prev: SettingsState, form: FormData): Promise<SettingsState> {
+  const caller = await requireActionUser("/app/settings");
+  if ("error" in caller) return { error: caller.error };
+  const url = field(form, "url");
+  const webUrl = field(form, "web_url");
+  const clientId = field(form, "client_id");
+  const secret = field(form, "client_secret");
+  if (!/^https?:\/\/\S+$/.test(url)) return { error: "Enter the gateway URL, starting with http:// or https://." };
+  if (webUrl && !/^https?:\/\/\S+$/.test(webUrl)) return { error: "The web URL must start with http:// or https://." };
+  if (!clientId || /\s/.test(clientId)) return { error: "Enter the agent's client ID." };
+  if (secret.length < 8 || /\s/.test(secret)) return { error: "Paste the whole client secret: at least 8 characters, no spaces." };
+
+  const result = await apiPut<ConduitConnection>("/settings/conduit", {
+    url,
+    web_url: webUrl || null,
+    client_id: clientId,
+    client_secret: secret,
+  });
+  if (!result.ok) return conduitFailure(result);
+  refresh();
+  return { error: null, done: true, message: "Saved. Test the connection to see the tools this agent is granted." };
+}
+
+export async function clearConduit(): Promise<SettingsState> {
+  const caller = await requireActionUser("/app/settings");
+  if ("error" in caller) return { error: caller.error };
+  const result = await apiDelete("/settings/conduit");
+  if (!result.ok && result.status !== 404) return conduitFailure(result);
+  refresh();
+  return { error: null, done: true };
+}
+
+export type ConduitTestState = { error: string | null; result?: ConduitTestResult };
+
+/** Creates (or finds) the IT-triage agent that uses Conduit's tools, then opens it. */
+export async function loadConduitSample(): Promise<SettingsState> {
+  const caller = await requireActionUser("/app/settings");
+  if ("error" in caller) return { error: caller.error };
+  const result = await apiPost<{ id: string }>("/agents/sample/conduit");
+  if (!result.ok) return conduitFailure(result);
+  revalidatePath("/app", "layout");
+  redirect(`/app/agents/${result.data.id}`);
+}
+
+export async function testConduit(): Promise<ConduitTestState> {
+  const caller = await requireActionUser("/app/settings");
+  if ("error" in caller) return { error: caller.error };
+  const result = await apiPost<ConduitTestResult>("/settings/conduit/test", undefined, 40_000);
+  if (!result.ok) return conduitFailure(result);
+  return { error: null, result: result.data };
 }

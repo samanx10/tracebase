@@ -4,11 +4,13 @@ import { redirect } from "next/navigation";
 import { type ReactNode, Suspense } from "react";
 
 import { PageHeader, Section } from "@/components/app/PageParts";
+import { ConduitConnection } from "@/components/app/settings/ConduitConnection";
 import { ProviderKeys } from "@/components/app/settings/ProviderKeys";
 import { SpendCap } from "@/components/app/settings/SpendCap";
 import { Tag } from "@/components/app/StatusBadge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { apiGet } from "@/lib/api";
+import type { ConduitConnection as ConduitResponse } from "@/lib/conduit";
 import {
   type KeyScope,
   type KeySummary,
@@ -35,10 +37,11 @@ async function Settings() {
   const user = await requireUser("/app/settings");
   if (!user.workspaceId) redirect("/onboarding");
 
-  const [keysRes, providersRes, spendRes] = await Promise.all([
+  const [keysRes, providersRes, spendRes, conduitRes] = await Promise.all([
     apiGet<ModelKeysResponse>("/settings/model-keys"),
     apiGet<ProvidersResponse>("/models/providers"),
     apiGet<SpendResponse>("/settings/spend"),
+    apiGet<ConduitResponse>("/settings/conduit"),
   ]);
   const byok = keysRes.ok ? keysRes.data.byok_enabled : providersRes.ok ? providersRes.data.byok_enabled : true;
   const readOnly = user.isDemo || !byok || !keysRes.ok;
@@ -59,7 +62,7 @@ async function Settings() {
     <>
       <PageHeader
         title="Settings"
-        tone="Model keys and spending"
+        tone="Model keys, spending and Conduit"
         description="Tracebase is free to use: paid models run on a key you bring and bill your own provider account. With no key, the offline models run everything, including runs, traces, evals and the release gate."
         actions={user.isDemo ? <Tag>Demo · read-only</Tag> : null}
       />
@@ -127,6 +130,26 @@ async function Settings() {
               </div>
             ) : null}
           </div>
+        </Section>
+      </div>
+
+      <div id="conduit" className="scroll-mt-16">
+        <Section
+          title="Conduit"
+          description="Give versions governed tools from a Conduit gateway. Calls run as one Conduit agent for the whole workspace, and Conduit decides who may do what: high-risk calls wait there for a person to approve, never here."
+        >
+          {!conduitRes.ok ? (
+            <p role="alert" className="text-sm text-danger">
+              Couldn&apos;t load the Conduit connection: {conduitRes.error}. Reload the page to retry.
+            </p>
+          ) : !conduitRes.data.enabled ? (
+            <Notice title="This server can't store Conduit credentials" tone="warn">
+              Whoever runs this server needs to set <code className="font-mono text-xs text-fg">TRACEBASE_SECRETS_KEY</code>{" "}
+              on the API first.
+            </Notice>
+          ) : (
+            <ConduitConnection connection={conduitRes.data} readOnly={user.isDemo} />
+          )}
         </Section>
       </div>
 

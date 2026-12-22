@@ -1,4 +1,4 @@
-import { ArrowLeft, ChevronRight, ShieldCheck } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, ChevronRight, ShieldCheck } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { apiGet } from "@/lib/api";
+import { conduitApprovalHref, conduitAuditHref, conduitDecisionLabel, toolLabel } from "@/lib/conduit";
 import { formatCount, formatDuration, formatCost, formatTimestamp } from "@/lib/format";
 import { displayModel, keyScopeLabel, runErrorInfo, settingsHref } from "@/lib/models";
 import { CATEGORIES } from "@/lib/release";
@@ -46,6 +47,9 @@ async function Run({ params, searchParams }: PageProps<"/app/runs/[id]">) {
   const suggested = CATEGORIES.find((c) => c === run.output?.category) ?? null;
   const { from } = await searchParams;
   const source = typeof from === "string" && /^evr_[0-9a-f]{12}$/.test(from) ? from : run.eval_id;
+  const conduitHeld = run.approvals.some((a) => a.source === "conduit" && a.decision === "pending");
+  const usedConduit = run.spans.some((s) => s.attrs.source === "conduit");
+  const auditHref = usedConduit && !run.eval_id ? conduitAuditHref(run.conduit_web_url, run.id) : null;
   const back = run.eval_id
     ? { href: `/app/evals/${source}`, label: "Back to eval" }
     : { href: `/app/agents/${run.agent_id}`, label: run.agent_name };
@@ -113,7 +117,8 @@ async function Run({ params, searchParams }: PageProps<"/app/runs/[id]">) {
                 <ResultFields output={run.output} />
               ) : (
                 <p className="text-sm text-muted">
-                  {run.status === "waiting_approval" ? "Paused until the request is reviewed."
+                  {run.status === "waiting_approval" && conduitHeld ? "Paused until someone approves the call in Conduit."
+                    : run.status === "waiting_approval" ? "Paused until the request is reviewed."
                     : run.status === "cancelled" ? "Run cancelled before an answer was generated."
                     : run.status === "queued" ? "Waiting for a worker…" : "Running…"}
                 </p>
@@ -126,7 +131,14 @@ async function Run({ params, searchParams }: PageProps<"/app/runs/[id]">) {
       <section aria-labelledby="trace-heading" className="border-t border-line py-6">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
           <h2 id="trace-heading" className="text-base font-medium">Trace</h2>
-          <p className="text-xs text-muted">Expand a span for timing, inputs and outputs.</p>
+          <p className="flex flex-wrap items-center gap-x-3 text-xs text-muted">
+            Expand a span for timing, inputs and outputs.
+            {auditHref ? (
+              <a href={auditHref} target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 text-accent underline-offset-4 hover:underline">
+                Conduit audit for this run <ArrowUpRight className="size-3" />
+              </a>
+            ) : null}
+          </p>
         </div>
         {run.spans.length ? (
           <FilteredList
@@ -148,7 +160,7 @@ async function Run({ params, searchParams }: PageProps<"/app/runs/[id]">) {
                 ...(span.kind === "tool" ? ["Tool"] : []),
                 ...(span.status === "error" ? ["Errors"] : []),
               ],
-              content: <SpanRow span={span} total={total} />,
+              content: <SpanRow span={span} total={total} auditHref={auditHref} />,
             }))}
           />
         ) : (
@@ -171,7 +183,8 @@ async function Run({ params, searchParams }: PageProps<"/app/runs/[id]">) {
               runId={run.id}
               suggested={suggested}
               recordedTools={Array.from(new Set(
-                run.spans.filter((s) => s.kind === "tool" && s.status === "ok").map((s) => s.name.slice(5)),
+                // A held span is "ok" (the hold worked), not a successful call.
+                run.spans.filter((s) => s.kind === "tool" && s.status === "ok" && s.attrs.held !== true).map((s) => s.name.slice(5)),
               ))}
             />
           )}
@@ -186,6 +199,7 @@ function Reviews({ run }: { run: RunDetail }) {
   return (
     <section aria-label="Tool reviews" className="mb-6 flex flex-col gap-3">
       {[...run.approvals].reverse().map((request) => {
+        if (request.source === "conduit") return <ConduitReview key={request.id} run={run} request={request} />;
         const waiting = request.decision === "pending";
         const reset = request.tool === "reset_password";
         return (
@@ -223,6 +237,51 @@ function Reviews({ run }: { run: RunDetail }) {
   );
 }
 
+/** A call Conduit held. People decide in Conduit; this page only shows where it stands. */
+function ConduitReview({ run, request }: { run: RunDetail; request: RunDetail["approvals"][number] }) {
+  const waiting = request.decision === "pending";
+  const approveHref = request.call_id ? conduitApprovalHref(run.conduit_web_url, request.call_id) : null;
+  const auditHref = conduitAuditHref(run.conduit_web_url, run.id);
+  return (
+    <div className={cn("rounded-md border border-line bg-surface p-4 sm:p-5", waiting && "border-warn/40")}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className={cn("flex items-center gap-2 text-sm font-medium", waiting && "text-warn")}>
+          <ShieldCheck className="size-4" />
+          {conduitDecisionLabel(request.decision)}
+        </h2>
+        <span className="font-mono text-xs text-muted">Step {request.step} · {formatTimestamp(request.decided_at ?? request.requested_at)}</span>
+      </div>
+      <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-sm wrap-anywhere">
+        <span>{toolLabel(request.tool)}</span>
+        <span className="text-muted">{JSON.stringify(request.args)}</span>
+      </div>
+      <p className="mt-2 text-sm leading-relaxed text-muted">
+        {waiting
+          ? "Conduit held this call at its risk gate. A person approves or rejects it in Conduit, with exactly these arguments; this run resumes on its own once they decide."
+          : request.decision === "cancelled"
+            ? "This run was cancelled here. The call may still be waiting in Conduit; reject it there to close it."
+            : "Decided in Conduit. The run continued with Conduit's outcome as the tool result."}
+      </p>
+      <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-13">
+        {waiting && approveHref ? (
+          <a href={approveHref} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-medium text-accent underline-offset-4 hover:underline">
+            Review in Conduit <ArrowUpRight className="size-3.5" />
+          </a>
+        ) : null}
+        {auditHref ? (
+          <a href={auditHref} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-accent underline-offset-4 hover:underline">
+            Audit rows for this run <ArrowUpRight className="size-3.5" />
+          </a>
+        ) : null}
+        {!run.conduit_web_url ? (
+          <span className="text-xs text-muted">Add Conduit&apos;s web URL in Settings to link here.</span>
+        ) : null}
+        <span className="font-mono text-xs text-dim">call {request.call_id}</span>
+      </div>
+    </div>
+  );
+}
+
 function RunError({ code, message }: { code: string | null; message: string | null }) {
   const info = runErrorInfo(code);
   return (
@@ -255,7 +314,8 @@ function ResultFields({ output }: { output: Record<string, unknown> }) {
   );
 }
 
-function SpanRow({ span, total }: { span: Span; total: number }) {
+function SpanRow({ span, total, auditHref }: { span: Span; total: number; auditHref: string | null }) {
+  const conduit = span.attrs.source === "conduit";
   const left = (span.offset_ms / total) * 100;
   const width = Math.max(0.8, ((span.duration_ms ?? 0) / total) * 100);
   const bar = span.status === "error" ? "bg-fail" : span.kind === "llm" ? "bg-accent" : "bg-muted/70";
@@ -265,7 +325,7 @@ function SpanRow({ span, total }: { span: Span; total: number }) {
         <span className={cn("flex min-w-0 items-center gap-1.5", span.parent_id && "pl-4")}>
           <ChevronRight className="size-3 shrink-0 text-dim transition-transform group-open:rotate-90" />
           <span className={cn("wrap-anywhere", span.status === "error" ? "text-fail" : "text-fg")}>
-            {span.name}{span.status === "error" && " · Error"}
+            {toolLabel(span.name)}{span.status === "error" && " · Error"}{span.attrs.held === true && " · Held"}
           </span>
         </span>
         <span className="relative col-span-2 row-start-2 h-1.5 rounded-full bg-raised @xl:col-span-1 @xl:row-auto" aria-hidden="true">
@@ -283,6 +343,27 @@ function SpanRow({ span, total }: { span: Span; total: number }) {
           {span.kind === "llm" && <span>Cost <code className="text-fg">{formatCost(span.cost_usd)}</code></span>}
           {span.input_tokens !== null && <span>{formatCount(span.input_tokens)} input tokens · {formatCount(span.output_tokens ?? 0)} output tokens</span>}
           {typeof span.attrs.approval === "string" && <span>Approval <code className="text-fg">{span.attrs.approval}</code></span>}
+          {conduit && <span>Via <code className="text-fg">Conduit</code>{span.attrs.case_replay === true ? " · replayed from the case" : ""}</span>}
+          {typeof span.attrs.conduit_decision === "string" && (
+            <span>Conduit <code className="text-fg">{span.attrs.conduit_decision}</code></span>
+          )}
+          {typeof span.attrs.latency_ms === "number" && (
+            <span>Round trip <code className="text-fg">{formatDuration(span.attrs.latency_ms)}</code></span>
+          )}
+          {typeof span.attrs.call_id === "string" && <span>Call <code className="text-fg">{span.attrs.call_id}</code></span>}
+          {typeof span.attrs.audit_id === "number" && (
+            <span>
+              Audit <code className="text-fg">#{span.attrs.audit_id}</code>
+              {auditHref ? (
+                <>
+                  {" "}
+                  <a href={auditHref} target="_blank" rel="noreferrer" className="text-accent underline-offset-4 hover:underline">
+                    open
+                  </a>
+                </>
+              ) : null}
+            </span>
+          )}
           {typeof span.attrs.model_ref === "string" && <span>Model <code className="text-fg">{span.attrs.model_ref}</code></span>}
           {typeof span.attrs.key_scope === "string" && (
             <span>Key <code className="text-fg">{keyScopeLabel(span.attrs.key_scope) ?? span.attrs.key_scope}</code></span>

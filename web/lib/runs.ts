@@ -71,6 +71,9 @@ export type PendingApproval = {
   args: Record<string, unknown>;
   requested_at: string;
   expires_at: string;
+  /** conduit: Conduit holds the call and a person decides there; Tracebase only polls. */
+  source: "tracebase" | "conduit";
+  call_id: string | null;
 };
 
 export type Approval = Omit<PendingApproval, "run_id" | "agent_name"> & {
@@ -79,8 +82,16 @@ export type Approval = Omit<PendingApproval, "run_id" | "agent_name"> & {
   decided_by: string | null;
   step: number;
   call_index: number;
+  audit_id: number | null;
 };
 
-export type RunDetail = RunSummary & { saved_case_id: string | null; spans: Span[]; approvals: Approval[]; can_review: boolean };
+export type RunDetail = RunSummary & {
+  saved_case_id: string | null;
+  spans: Span[];
+  approvals: Approval[];
+  can_review: boolean;
+  /** The project's Conduit web origin, for approval and audit links. */
+  conduit_web_url: string | null;
+};
 
 export const isActive = (status: RunStatus) => status === "queued" || status === "running" || status === "waiting_approval";

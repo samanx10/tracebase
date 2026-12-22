@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { apiGet } from "@/lib/api";
+import { toolLabel } from "@/lib/conduit";
 import { formatCompact, formatCost, formatCount, formatRate, formatTimestamp, plural } from "@/lib/format";
 import { displayModel, parseModelRef, type ProvidersResponse } from "@/lib/models";
 import { product } from "@/lib/product";
@@ -147,7 +148,7 @@ function ApprovalQueue({ total, approvals }: Queue) {
     >
       <div className="min-w-0 space-y-1 font-mono wrap-anywhere">
         <p className="text-13">
-          <span className="text-warn">{request.tool}</span>{" "}
+          <span className="text-warn">{toolLabel(request.tool)}</span>{" "}
           <bdi>{typeof request.args.user === "string" ? request.args.user : JSON.stringify(request.args)}</bdi>
         </p>
         <p className="text-xs leading-relaxed text-muted">
@@ -156,7 +157,7 @@ function ApprovalQueue({ total, approvals }: Queue) {
         </p>
       </div>
       <span className="inline-flex items-center gap-1 text-13 font-medium">
-        Review <ArrowUpRight className="size-3.5" />
+        {request.source === "conduit" ? "Awaiting Conduit" : "Review"} <ArrowUpRight className="size-3.5" />
       </span>
     </Link>
   ));
@@ -164,7 +165,10 @@ function ApprovalQueue({ total, approvals }: Queue) {
   return (
     <section className="mb-5">
       <h2 className="mb-3 text-sm font-medium">
-        {plural(total, "pending approval")} <span className="text-xs font-normal text-muted">· Simulated actions</span>
+        {plural(total, "pending approval")}{" "}
+        <span className="text-xs font-normal text-muted">
+          {approvals.some((a) => a.source === "conduit") ? "· Conduit calls are approved in Conduit" : "· Simulated actions"}
+        </span>
       </h2>
       <div className="divide-y divide-line bg-warn/5">{rows.slice(0, 3)}</div>
       {rows.length > 3 ? (

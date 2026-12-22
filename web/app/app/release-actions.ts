@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
 import { apiDelete, apiPost } from "@/lib/api";
+import { modelToolName } from "@/lib/conduit";
 import { parseModelRef } from "@/lib/models";
 import { CATEGORIES, type Category } from "@/lib/release";
 import { requireActionUser } from "@/lib/session";
@@ -29,7 +30,7 @@ export async function saveCase(_prev: ActionState, form: FormData): Promise<Acti
   if (!CATEGORIES.includes(category)) return { error: "Pick a category." };
 
   const required = form.getAll("required").map(String);
-  const forbidden = field(form, "forbidden").split(",").map((name) => name.trim()).filter(Boolean);
+  const forbidden = field(form, "forbidden").split(",").map((name) => modelToolName(name.trim())).filter(Boolean);
   if (forbidden.length > 10 || forbidden.some((name) => !/^[a-zA-Z0-9_.-]{1,100}$/.test(name))) {
     return { error: "Enter up to ten comma-separated tool names." };
   }

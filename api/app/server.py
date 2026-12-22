@@ -15,6 +15,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app import agents, metrics, model_keys, progress, release, runs, worker
+from app.conduit import routes as conduit_routes
 from app.config import Settings, get_settings
 from app.db import create_pool
 from app.keys import KeyStore, SecretBox
@@ -54,6 +55,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await background
             listener.cancel()
             await asyncio.gather(listener, return_exceptions=True)
+            if app.state.models.conduit is not None:
+                await app.state.models.conduit.client.aclose()
             await pool.close()
 
     app = FastAPI(title=settings.app_title, version="0.4.0", lifespan=lifespan)
@@ -72,6 +75,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(metrics.router)
     app.include_router(progress.router)
     app.include_router(model_keys.router)
+    app.include_router(conduit_routes.router)
     app.add_exception_handler(model_keys.ApiError, model_keys.api_error_handler)
     return app
 

@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Protocol
 
 if TYPE_CHECKING:
+    from app.conduit import ConduitHub
     from app.db import DbPool
     from app.runtime.providers import ModelRef
 
@@ -237,7 +238,10 @@ class ModelRouter:
         factories: dict[str, ClientFactory] | None = None,
         keys: KeyLookup | None = None,
         byok_disabled_reason: str | None = None,
+        conduit: "ConduitHub | None" = None,
     ):
+        # Conduit tools ride along with the models: the run loop gets both from here.
+        self.conduit = conduit
         self._clients = dict(clients or {})
         self._factories = dict(factories or {})
         self._keys = keys
