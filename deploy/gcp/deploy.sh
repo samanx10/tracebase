@@ -35,14 +35,18 @@ gcloud run jobs deploy "$MIGRATE_JOB" --image "$REG/api:$TAG" --region "$REGION"
 gcloud run jobs execute "$MIGRATE_JOB" --region "$REGION" --wait
 
 say "Deploying the API"
+# Models run on users' own keys (BYOK, sealed with tracebase-secrets-key). Vertex AI is
+# an optional server-side provider the operator pays for: on only with ENABLE_VERTEX=true.
+vertex_env=""
+[[ "$ENABLE_VERTEX" == "true" ]] && vertex_env=",GOOGLE_CLOUD_PROJECT=$PROJECT_ID,GOOGLE_CLOUD_LOCATION=global"
 # --no-cpu-throttling: the queue worker runs inside the API process (ADR-002) and works
 # between requests. With request-based billing Cloud Run throttles CPU outside requests
 # and queued runs would stall. Runs survive instance restarts either way (leases).
 gcloud run deploy "$API_SERVICE" --image "$REG/api:$TAG" --region "$REGION" \
   --service-account "$API_SA@$PROJECT_ID.iam.gserviceaccount.com" \
   --add-cloudsql-instances "$CONN" \
-  --set-secrets DATABASE_URL=tracebase-db-url-api:latest \
-  --set-env-vars "AUTH_JWKS_URL=$WEB_URL/api/auth/jwks,AUTH_ISSUER=$WEB_URL,CORS_ORIGINS=$WEB_URL,GOOGLE_CLOUD_PROJECT=$PROJECT_ID,GOOGLE_CLOUD_LOCATION=global" \
+  --set-secrets DATABASE_URL=tracebase-db-url-api:latest,TRACEBASE_SECRETS_KEY=tracebase-secrets-key:latest \
+  --set-env-vars "AUTH_JWKS_URL=$WEB_URL/api/auth/jwks,AUTH_ISSUER=$WEB_URL,CORS_ORIGINS=$WEB_URL$vertex_env" \
   --allow-unauthenticated --no-cpu-throttling \
   --min-instances 0 --max-instances 2 --cpu 1 --memory 512Mi --concurrency 40
 

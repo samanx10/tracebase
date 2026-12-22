@@ -24,12 +24,12 @@ Durable agent runs, per-span cost traces, and a regression gate that blocks the 
 [![Python](https://img.shields.io/badge/Python-3.11+-3776AB?style=flat-square&logo=python&logoColor=white)](https://python.org)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-17-336791?style=flat-square&logo=postgresql&logoColor=white)](https://postgresql.org)
-[![Vertex AI](https://img.shields.io/badge/Vertex_AI-Gemini-4285F4?style=flat-square&logo=googlecloud&logoColor=white)](https://cloud.google.com/vertex-ai)
+[![Models: BYOK](https://img.shields.io/badge/Models-BYOK-6E56CF?style=flat-square)](#bring-your-own-key)
 [![MCP](https://img.shields.io/badge/MCP-Streamable_HTTP-8ad8ff?style=flat-square)](https://modelcontextprotocol.io)
 
 <br />
 
-[**Live Demo**](https://tracebase.samanp.xyz) · [**Architecture**](#architecture) · [**Design Decisions**](#design-decisions) · [**ADRs**](docs/adr) · [**Local Setup**](docs/DEVELOPMENT.md) · [**Works with Conduit**](https://github.com/samanx10/conduit) · [**Recruiter?**](#recruiter)
+[**Live Demo**](https://tracebase.samanp.xyz) · [**Architecture**](#architecture) · [**Design Decisions**](#design-decisions) · [**BYOK**](#bring-your-own-key) · [**ADRs**](docs/adr) · [**Local Setup**](docs/DEVELOPMENT.md) · [**Works with Conduit**](https://github.com/samanx10/conduit) · [**Recruiter?**](#recruiter)
 
 <br />
 
@@ -52,14 +52,14 @@ This is not a wrapper around a chat API. It handles the problems agent demos ski
 **Request and run flow:**
 ```
   ┌────────────────────────────────────────────────────────────────────────────────────────┐
-  │  Browser · Next.js 16 on Cloud Run                                                     │
+  │  Browser · Next.js 16 (container)                                                      │
   │                                                                                        │
   │  Better Auth session ──▶ server mints a 15-min EdDSA JWT (aud: tracebase-api)          │
   │  server action ──▶ POST /runs   Authorization: Bearer <jwt>                            │
   └───────────────────────────────────────────┬────────────────────────────────────────────┘
                                               │
                            ┌──────────────────▼───────────────────┐
-                           │  FastAPI · Cloud Run                 │
+                           │  FastAPI · container                 │
                            │                                      │
                            │  verify JWT via JWKS                 │
                            │  asymmetric algs only;               │
@@ -87,11 +87,11 @@ This is not a wrapper around a chat API. It handles the problems agent demos ski
                ┌──────────────────────────────┼──────────────────────────────┐
  ┌─────────────▼────────────┐   ┌─────────────▼────────────┐   ┌─────────────▼────────────┐
  │  ModelClient             │   │  Local tools             │   │  MCP tools (Conduit)     │
- │  Vertex AI Gemini        │   │  search_runbooks         │   │  conduit.search_documents│
+ │  provider:model (BYOK)   │   │  search_runbooks         │   │  conduit.search_documents│
  │  structured output ──▶   │   │  lookup_user             │   │  trace_id in _meta ──▶   │
  │  TriageResult            │   │                          │   │  Conduit audit row       │
- │  usage_metadata ──▶      │   │  tool_executions:        │   │  audit_id ──▶ span attrs │
- │  prices.yaml ──▶ $       │   │  unique(run,step,call)   │   │                          │
+ │  provider usage ──▶      │   │  tool_executions:        │   │  audit_id ──▶ span attrs │
+ │  prices.toml ──▶ $       │   │  unique(run,step,call)   │   │                          │
  └─────────────┬────────────┘   └─────────────┬────────────┘   └─────────────┬────────────┘
                └──────────────────────────────┼──────────────────────────────┘
                                               │
@@ -135,11 +135,38 @@ This is not a wrapper around a chat API. It handles the problems agent demos ski
 | **API** | FastAPI, Python 3.11+, Pydantic v2 | Typed request/response models, async I/O for model and tool calls |
 | **Job queue** | Postgres `FOR UPDATE SKIP LOCKED` with leases and heartbeats | Durable, transactional with the run state, no extra service to operate (ADR-002) |
 | **Trace store** | Postgres (spans table, JSONB attrs) | One database for runs, spans, cases and verdicts; joins across them are the product (ADR-004) |
-| **Model** | Vertex AI Gemini behind a `ModelClient` protocol | Real usage metadata for cost; a `FakeModelClient` makes the whole runtime testable offline |
-| **Tools** | Local Python tools + MCP over Streamable HTTP | Third-party tools (Conduit) are mounted, not reimplemented |
+| **Model** | Any provider behind a `ModelClient` protocol, chosen per version as `provider:model`: Anthropic, OpenAI or any OpenAI-compatible endpoint, Gemini (AI Studio), optional server-side Vertex AI, offline `fake` models | Users bring their own key ([BYOK](#bring-your-own-key)); cost comes from each call's reported usage; the fake models make the whole runtime testable offline and run the demo with no key |
+| **Model keys** | AES-256-GCM under `TRACEBASE_SECRETS_KEY`, per workspace or per user | The platform pays for no model call; a key is never returned by the API or recorded on runs and spans (ADR-003) |
+| **Tools** | Local Python tools today; MCP over Streamable HTTP planned (Conduit integration) | Third-party tools (Conduit) are mounted, not reimplemented |
 | **Live traces** | Server-Sent Events | One-directional stream of spans; reconnects resume from the last span id |
-| **Runtime** | Cloud Run (web, API, worker) + Cloud SQL | Scale to zero for the public demo, managed Postgres, Secret Manager for keys |
+| **Runtime** | Any container host + Postgres 17; `docker compose --profile full` runs it all on one machine | No cloud account needed: the API starts with no cloud credentials. Cloud Run + Cloud SQL (`deploy/gcp`) is one option, and hosts the live demo |
 | **Email** | Resend over HTTP | Verification, reset and security notices; no SDK, one `fetch` |
+
+---
+
+## Bring Your Own Key
+
+Tracebase pays for no model calls, which is what lets it stay free: you bring your own key, and your provider bills you directly.
+
+- **No key, full demo.** Without a key, agents run the offline `fake:triage` model. The sample agent, runs, traces, evals, the gate and promotion all work, at zero model cost.
+- **Models are `provider:model`.** `fake:triage`, `anthropic:claude-sonnet-5-6`, `openai:gpt-5-mini`, `gemini:gemini-3.5-flash` (AI Studio key), and `vertex:gemini-3.5-flash` only when the operator has configured Vertex AI server-side. `openai` takes an optional base URL for OpenAI-compatible endpoints (OpenRouter, Groq, Ollama, vLLM, LM Studio; a local server needs `MODEL_BASE_URL_ALLOW_PRIVATE=true`, which the compose stack sets). Legacy names such as `fake-triage` still resolve; stored versions are never rewritten.
+- **Workspace or "Just me".** Each key is saved for the whole workspace or for yourself. A run uses its creator's personal key, else the workspace key, else it stops with `model_key_missing` before any model call. Eval trials use the eval creator's key. A replaced or deleted key takes effect at the next model turn. Demo sessions can't store keys.
+- **Sealed at rest.** Keys are encrypted with AES-256-GCM under `TRACEBASE_SECRETS_KEY` (32 random bytes, base64: `openssl rand -base64 32`). Without it, BYOK is disabled. The API shows only the last 4 characters; runs and spans record the provider and key scope, never the key. Changing the secrets key makes stored keys unreadable, so they have to be saved again.
+- **Your spend, your cap.** Displayed costs are estimates from a dated, hand-maintained price table; unpriced models (most OpenAI-compatible endpoints) still run, with cost shown as unknown. An optional per-project daily cap is checked before each paid model turn.
+
+Add, verify and clear keys, and set the daily spend cap, in **Settings** in the app (backed by `/settings/model-keys`, [API contract](docs/BYOK-API.md)). The version form's provider picker and the eval button warn before you save or run something that has no usable key. The adapters are tested against local HTTP servers only: no live provider call has been made yet. Design and trade-offs: [ADR-003](docs/adr/003-provider-neutral-byok.md).
+
+Run the whole product (db, migrations, API with its embedded worker, web) on any machine with Docker:
+
+```bash
+export TRACEBASE_SECRETS_KEY="$(openssl rand -base64 32)"   # keep it: stored keys depend on it
+export BETTER_AUTH_SECRET="$(openssl rand -base64 32)"
+docker compose --profile full up --build          # API :8000, web :3002
+```
+
+The `migrate` and `auth-migrate` services apply the API and auth schemas before the API and web start. With no email provider configured, the compose web service logs sign-in and verification links to its container log (`EMAIL_LOG_LINKS=true`, for local use only).
+
+Without `TRACEBASE_SECRETS_KEY`, this dev-only stack seals keys with a public development key (logged at startup); never do that in production. Other hosts: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
 ---
 
@@ -156,10 +183,10 @@ This is not a wrapper around a chat API. It handles the problems agent demos ski
 ### Hierarchical Traces with Cost
 
 - **Every step is a span.** `tracing.span()` uses `contextvars`, so nested and parallel calls (`asyncio.gather` over three tools) produce a correct parent/child tree without passing span ids by hand.
-- **LLM spans carry the numbers that matter.** Input, output and cached tokens from Gemini's `usage_metadata`, time to first token, latency, and cost from a versioned `prices.yaml`. Run totals roll up from spans.
+- **LLM spans carry the numbers that matter.** Input, output and cached tokens from the provider's reported usage, time to first token, latency, and cost from a dated `prices.toml` keyed by `provider:model`. A model missing from the table records its cost as unknown, never zero. Run totals roll up from spans, and spans are named per provider (`llm.anthropic`, `llm.fake`, ...).
 - **Waterfall view.** Spans render as a timeline with the selected span's arguments, output and why it was flagged. The forbidden `reset_password` call in the sample run is highlighted in red.
 - **Live.** Spans stream over SSE while a run is in progress; refreshing mid-run replays from the database with no gaps.
-- **Cross-product traces.** When the agent calls Conduit over MCP, the `trace_id` travels in `_meta` and lands in Conduit's audit row; Conduit's `audit_id` comes back into the span's attributes. One click goes from a span to the gateway's decision.
+- **Cross-product traces** _(planned, not built yet: Conduit integration is pending in STATUS.md)_. When the agent calls Conduit over MCP, the `trace_id` travels in `_meta` and lands in Conduit's audit row; Conduit's `audit_id` comes back into the span's attributes. One click goes from a span to the gateway's decision.
 
 ### Regression Evals
 
@@ -183,7 +210,7 @@ This is not a wrapper around a chat API. It handles the problems agent demos ski
 
 - **Sign in with Google, GitHub, or email and password.** Email accounts need a confirmed address before the first session. Sign-up, sign-in and password reset all answer the same way whether or not an email is registered, so the forms can't be used to discover accounts.
 - **Account linking without takeover.** Google or GitHub only link into a password account whose email is already confirmed.
-- **Public demo, capped.** "Continue as demo" lands in a seeded workspace with the IT-triage agent. Demo sessions are limited to 5 runs each, demo sign-ins to 3 per IP per 10 minutes, and a global daily spend cap protects the model budget.
+- **Public demo, capped.** "Continue as demo" lands in a seeded workspace with the IT-triage agent. Demo sessions are limited to 5 runs each and demo sign-ins to 3 per IP per 10 minutes. Demo sessions can't store keys, so they run the offline models; the shared daily spend cap now guards only optional server-funded Vertex calls.
 
 ---
 
@@ -192,21 +219,21 @@ This is not a wrapper around a chat API. It handles the problems agent demos ski
 ```
 tracebase/
 ├── web/                      # Next.js 16: landing, auth, onboarding, the app
-│   ├── app/                  # Routes: /, /login, /signup, /app/(agents|runs|cases|evals|gates)
+│   ├── app/                  # Routes: /, /login, /signup, /app (agents, runs, evals, metrics, settings)
 │   ├── components/landing/   # Product UI drawn in code: waterfall, gate terminal, prompt diff
 │   ├── components/auth/      # Shared auth kit forms (synced from ../kit)
 │   └── lib/                  # auth.ts, session.ts, api.ts (JWT bridge), email.ts
 ├── api/                      # FastAPI service + worker (same image, two entrypoints)
-│   ├── app/runtime/          # Agent loop, ModelClient protocol, Gemini + Fake clients
-│   ├── app/queue/            # SKIP LOCKED claim, lease, heartbeat, checkpoints
-│   ├── app/tracing/          # span() context manager, cost from prices.yaml, SSE stream
-│   ├── app/tools/            # search_runbooks, lookup_user, MCP client for Conduit
-│   ├── app/evals/            # Cases, scorers, trial runner, result cache
-│   ├── app/gate/             # Verdict rules and ordered reasons
+│   ├── app/runtime/          # Agent loop, ModelRouter + adapters (anthropic, openai, gemini/vertex, fake),
+│   │                         #   checkpoints, spans, evals + gate trials, approvals, budget, prices.toml
+│   ├── app/tools/            # search_runbooks, reset_password (acme.test simulation)
+│   ├── app/queue.py          # SKIP LOCKED claim, lease, heartbeat, fencing
+│   ├── app/release.py        # Versions, cases, evals, promote and rollback
+│   ├── app/keys.py           # BYOK key sealing (AES-256-GCM), model_keys.py routes
 │   ├── migrations/           # Schema + the run-status trigger
 │   └── tests/                # Crash-resume, idempotency, trace tree, gate catch, auth
 ├── docs/adr/                 # Architecture decision records
-└── docker-compose.yml        # Postgres for local development
+└── docker-compose.yml        # Postgres for development; `--profile full` runs the whole product
 ```
 
 ---
@@ -273,7 +300,7 @@ uv run python -m app.serve                        # API on :8000
 uv run python -m app.worker                       # worker
 ```
 
-Google, GitHub and email delivery need credentials; everything else runs with none. Full guide: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+Google, GitHub and email delivery need credentials; everything else runs with none, and agents use the offline fake models until you add a model key. To run the whole product in containers instead, see [Bring Your Own Key](#bring-your-own-key). Full guide: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
 ---
 

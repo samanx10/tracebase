@@ -16,7 +16,7 @@ _Updated 2026-12-13 (Phase D local approval flow implemented)._
 | --- | --- | --- | --- |
 | F1 | Create agent and immutable versions | N | Agents, versions with content hashes, live pointer (deferred FK). Sample agent loads idempotently with 3 seeded cases |
 | F2 | Durable run | R | Postgres job queue (ADR-002): enqueued with the run in one transaction, `SKIP LOCKED` claims, leases with heartbeat, fencing tokens, retries with backoff, give-up after 3 attempts, graceful shutdown hands jobs back. Checkpoint per model turn; tool calls recorded by `(run, step, call)` so finished ones replay instead of re-running; high-risk tools with an unknown outcome are not retried. Status machines enforced by a trigger. Evals resume without re-running scored cases. Tested by crashing at exact points (10 tests) and by `kill -9` on a real worker process: killed after the tool finished, a second worker resumed and the tool ran once. Not yet run against the deployed service |
-| F3 | Model and tool calls | N | Provider-neutral `ModelClient`; offline `fake-triage` and Gemini on Vertex. Structured `TriageResult`, one output retry, confirmed token usage across attempts, conservative reserved allowance for interrupted paid calls, `max_steps`, bad tool args sent back to the model, ungranted tools refused |
+| F3 | Model and tool calls | N | Provider-neutral `ModelClient` with `provider:model` refs (ADR-003, branch `byok`, uncommitted): offline `fake:triage`, and on users' own keys (BYOK) Anthropic, OpenAI or any compatible endpoint, Gemini (AI Studio); Vertex AI optional and server-side. Keys sealed per workspace or per user, resolved every model turn; adapters tested against local HTTP servers only, never live. Structured `TriageResult`, one output retry, confirmed token usage across attempts, conservative reserved allowance for interrupted paid calls, `max_steps`, bad tool args sent back to the model, ungranted tools refused |
 | F4 | Trace view | N | Model and tool spans inherit parents through contextvars. Tested nested parallel branches, exception cleanup, recovery and stale-worker rejection. Live waterfall via SSE with polling fallback, per-model usage and cost, and time to first visible output on streamed turns. [Local measurements](docs/DEVELOPMENT.md#tracing-overhead) |
 | F5 | Approval pause | N | High-risk requests park the checkpoint and job until approval, denial or cancellation. Pending requests expire after configurable deadlines. Local reset simulation only. Review history and exact arguments recorded. Low-risk tools still run automatically |
 | F6 | Save as case | N | Finished runs snapshot completed tool calls and the expected category. Both sides replay matching calls. Unrecorded calls block promotion. Seeded cases still use live tools |
@@ -52,6 +52,17 @@ Signal-aware shutdown releases blocked jobs. Anonymous API data is isolated by i
    A run queued while every Cloud Run instance is scaled to zero waits for the next request.
 4. A low-risk tool interrupted mid-call runs again on resume (at-least-once). Only high-risk tools
    are at-most-once. Unknown outcomes require manual verification.
-5. Real Vertex first-answer validity and pricing checks pending. The offline benchmark
-   exercises the parser only. Daily anonymous spend reservations use local model prices,
-   keep uncertain charges until UTC midnight and require migration 004.
+5. Real provider first-answer validity and pricing checks pending (Anthropic, OpenAI,
+   Gemini, Vertex: no live call has been made). The offline benchmark exercises the parser
+   only. The platform pays for no model calls: BYOK turns use the user's key, the shared
+   daily reservation applies only to optional server-funded Vertex turns, and an optional
+   per-project daily cap applies to all paid turns. Prices in prices.toml are dated
+   estimates to check before relying on.
+6. Runs anywhere: compose `full` profile (db, migrate, api, web) and any container host
+   plus Postgres 17 (docs/DEPLOYMENT.md). GCP scripts are one option; Vertex is off unless
+   `ENABLE_VERTEX=true`. Apply migrations through 010 and set `TRACEBASE_SECRETS_KEY`
+   before enabling BYOK. Web: Settings (keys per workspace or just me, verify, daily cap),
+   provider picker in the version form, and a no-key hint beside "Eval against live".
+   The compose `full` stack (db, migrate, auth-migrate, api, web) was brought up from a
+   clean volume: email sign-up, sample agent and a `fake:triage` run succeeded through the
+   containers, and axe found no serious or critical issues on BYOK pages.

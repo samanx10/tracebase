@@ -1,14 +1,64 @@
 # Deploying Tracebase
 
+Tracebase runs on **any container host plus any Postgres 17**. It needs no cloud
+account and pays for no model calls: users bring their own model keys (BYOK), and
+without a key they get the offline fake models. Google Cloud is one option, documented
+below; nothing in the product depends on it.
+
+## Anywhere: two containers and a database
+
+What you run:
+
+| Piece | Image | Notes |
+| --- | --- | --- |
+| Postgres 17 | any (managed or `postgres:17`) | One database. The web app keeps auth tables there, the API everything else |
+| API | `api/Dockerfile` | `python -m app.serve` (default CMD). Runs the job-queue worker inside the process; keep at least one instance up with CPU between requests, or run `python -m app.worker` separately |
+| Migrations | the API image | `python -m app.migrate` before each new API version (advisory-locked, safe to race) |
+| Web | `web/Dockerfile` | Next.js standalone. Run `pnpm auth:migrate` (from `web/`) once against the database for Better Auth's tables |
+
+Try the whole product on one machine:
+
+```bash
+docker compose --profile full up --build   # db, both migrations, api :8000, web :3002
+```
+
+Plain `docker compose up` still starts only Postgres, for local development. The `full`
+profile runs Better Auth's migration (`auth-migrate`) and the API's (`migrate`) before
+the servers start. It uses dev-only values and the public development secrets key
+(logged at start); pass `TRACEBASE_SECRETS_KEY` and `BETTER_AUTH_SECRET` (env or
+`--env-file`) to use real ones. With no mail provider, `EMAIL_LOG_LINKS=true` prints
+verification and reset links to `docker compose logs web`; never set it in production.
+
+### API environment
+
+| Variable | Required | What |
+| --- | --- | --- |
+| `DATABASE_URL` | yes | `postgresql://user:pass@host:5432/db` |
+| `AUTH_JWKS_URL`, `AUTH_ISSUER` | yes | The web app's `<WEB_URL>/api/auth/jwks` and `<WEB_URL>` |
+| `CORS_ORIGINS` | yes | The web app's origin |
+| `TRACEBASE_SECRETS_KEY` | for BYOK | **Secret.** `openssl rand -base64 32`. Seals users' model keys (AES-256-GCM). Unset: model keys are disabled and only fake models run. Changing it makes stored keys unreadable (users re-enter them); keep it in your secret store and back it up |
+| `TRACEBASE_INSECURE_DEV_SECRETS` | no | `true` uses a fixed public key when the above is unset. Local only |
+| `MODEL_BASE_URL_ALLOW_PRIVATE` | no | `true` lets users point the OpenAI-compatible provider at private or loopback addresses (self-hosted Ollama, vLLM). Leave off on a multi-tenant host: the server makes the calls |
+| `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION` | no | Enables Vertex AI as a server-side provider paid by that project (ADC credentials). Optional; omit to run with no cloud credentials |
+| `DEMO_DAILY_BUDGET_USD` | no | Daily ceiling for server-funded (Vertex) calls only. BYOK calls are never charged to it |
+| `LEGACY_GEMINI_PROVIDER` | no | `auto` (default): versions saved as `gemini-*` run on Vertex when `GOOGLE_CLOUD_PROJECT` is set, else on the user's Gemini key |
+| `WORKER_ENABLED`, `WORKER_CONCURRENCY`, `RUN_TOKEN_BUDGET`, `MODEL_CALL_TIMEOUT_SECONDS` | no | See `api/app/config.py` |
+
+The web app needs `DATABASE_URL`, `BETTER_AUTH_URL`, `BETTER_AUTH_SECRET` (secret),
+`API_URL`, and optionally the OAuth and Resend values in `web/.env.example`.
+
+## Option: Google Cloud (Cloud Run + Cloud SQL)
+
 What you run, why you run it, and what happens when you do. Read it top to bottom the
 first time; after that, a release is one command (`bash deploy/gcp/deploy.sh`).
 
-## The shape of it
+### The shape of it
 
 ```
  browser ──► tracebase-web (Cloud Run, Next.js) ──JWT──► tracebase-api (Cloud Run, FastAPI)
                     │                                          │            │
-                    └──────── Cloud SQL (Postgres 17) ◄────────┘            └──► Vertex AI (Gemini)
+                    └──────── Cloud SQL (Postgres 17) ◄────────┘            └──► model providers
+                                                                                     (users' keys; Vertex optional)
                      users, sessions        agents, runs, spans, evals
 ```
 
@@ -26,7 +76,7 @@ first time; after that, a release is one command (`bash deploy/gcp/deploy.sh`).
   session and calls the API itself; the API checks it against the web app's public keys
   (`/api/auth/jwks`). That's why each service is told the other's URL at deploy time.
 
-## Accounts you need (one-time)
+### Accounts you need (one-time)
 
 | Account | What for | Cost | Where |
 | --- | --- | --- | --- |
@@ -52,7 +102,7 @@ the web URL (`https://tracebase-web-<number>.<region>.run.app`, or your domain):
 
 A mismatch here is the classic `redirect_uri_mismatch` error.
 
-## Step 1. Sign in with gcloud
+### Step 1. Sign in with gcloud
 
 ```bash
 gcloud auth login                         # you, for running gcloud commands
@@ -62,13 +112,13 @@ gcloud auth application-default login     # credentials the Cloud SQL proxy uses
 **What happens:** a browser window asks you to allow the Google Cloud SDK. Tokens land in
 your user profile, never in the repo.
 
-## Step 2. Edit `deploy/gcp/config.sh`
+### Step 2. Edit `deploy/gcp/config.sh`
 
 Set `PROJECT_ID` (the id, e.g. `tracebase-482913`, not the display name) and `REGION`.
 Pick one region close to your users and keep it: Cloud Run, Cloud SQL and the registry
 should sit together. `BUDGET_USD` is the alert threshold.
 
-## Step 3. One-time setup: `bash deploy/gcp/setup.sh`
+### Step 3. One-time setup: `bash deploy/gcp/setup.sh`
 
 Safe to re-run: each step checks before it creates. What it does, in order:
 
@@ -84,24 +134,26 @@ Safe to re-run: each step checks before it creates. What it does, in order:
    point at a unix socket (`/cloudsql/<connection name>`): Cloud Run mounts a socket to
    the instance, so the database never needs a public IP or an allow-list. The password
    is also written to `deploy/gcp/.db-password` (gitignored, owner-only) for step 4.
-6. **Creates the Better Auth signing secret** (random 32 bytes).
+6. **Creates the Better Auth signing secret** and the **BYOK secrets key**
+   (`tracebase-secrets-key`, random 32 bytes, read only by the API).
 7. **Asks for the optional secrets**: Google and GitHub client id and secret, and the Resend API
    key. Input is hidden; press Enter to skip any. Re-run later to add them.
 8. **Creates two service accounts** and grants only what each needs:
-   - `tracebase-api`: connect to Cloud SQL, call Vertex AI, read its database secret.
+   - `tracebase-api`: connect to Cloud SQL, call Vertex AI (used only with
+     `ENABLE_VERTEX=true`), read its database secret and the BYOK secrets key.
    - `tracebase-web`: connect to Cloud SQL, read its own secrets.
    Neither can read the other's secrets or touch anything else in the project.
 9. **Creates a budget alert** at `$BUDGET_USD`/month, emailing billing admins at 50%, 90%
    and 100%. A budget **alerts, it doesn't stop spending.**
 
-## Step 4. Auth tables: `bash deploy/gcp/auth-migrate.sh`
+### Step 4. Auth tables: `bash deploy/gcp/auth-migrate.sh`
 
 Better Auth's tables (users, sessions, accounts, signing keys) are created by its own CLI
 from the web app's config. The script starts the **Cloud SQL Auth Proxy** (an encrypted
 tunnel using your gcloud login), runs `pnpm auth:migrate` through it, and stops the proxy.
 Run it again only when the auth config adds fields.
 
-## Step 5. Deploy: `bash deploy/gcp/deploy.sh`
+### Step 5. Deploy: `bash deploy/gcp/deploy.sh`
 
 Run from a clean commit; the image tag is the commit hash, so you always know what's live.
 
@@ -130,7 +182,7 @@ Run from a clean commit; the image tag is the commit hash, so you always know wh
 Each `gcloud run deploy` creates a new **revision** and moves traffic to it only once it
 starts healthily. A broken image never takes traffic.
 
-## Rolling back a bad release
+### Rolling back a bad release
 
 ```bash
 gcloud run revisions list --service tracebase-web --region <REGION>
@@ -140,7 +192,7 @@ gcloud run services update-traffic tracebase-web --region <REGION> --to-revision
 Same for `tracebase-api`. Database migrations don't roll back automatically: write
 migrations that the previous version can live with (add columns, don't rename in place).
 
-## Costs (rough, us-central1)
+### Costs (rough, us-central1)
 
 | Piece | Idle | Notes |
 | --- | --- | --- |
@@ -148,7 +200,7 @@ migrations that the previous version can live with (add columns, don't rename in
 | Cloud Run | ~$0 | Scales to zero. Free tier covers a demo's traffic |
 | Artifact Registry | cents | Delete old images now and then |
 | Cloud Build | ~$0 | 120 free build-minutes/day |
-| Vertex AI | per token | Any configured paid model can incur charges. All paid turns share DEMO_DAILY_BUDGET_USD, including signed-in users. The default fake-triage model is free |
+| Model calls | $0 | Users' own keys pay (BYOK). Fake models are free. Only with `ENABLE_VERTEX=true` does this project pay for Vertex AI turns, capped daily by `DEMO_DAILY_BUDGET_USD` |
 
 ## CI (GitHub Actions)
 

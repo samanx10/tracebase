@@ -1,4 +1,8 @@
-# Local development only. Credentials here are not secrets; prod uses Cloud SQL via Secret Manager.
+# Local development, and the whole product on any machine with Docker.
+#   docker compose up -d --wait            Postgres only (for `uv run` / `pnpm dev`)
+#   docker compose --profile full up --build   db, migrations, api (+ embedded worker), web
+# Credentials here are dev-only values, not secrets. Production supplies its own
+# (any container host + Postgres 17; see docs/DEPLOYMENT.md).
 services:
   db:
     image: postgres:17-alpine
@@ -15,6 +19,79 @@ services:
       interval: 2s
       timeout: 3s
       retries: 20
+
+  # Better Auth's tables. The runtime image is standalone and has no CLI, so this
+  # runs from the web build stage (same Dockerfile, cached layers).
+  auth-migrate:
+    profiles: [full]
+    build:
+      context: ./web
+      target: build
+    image: tracebase-web-build
+    command: ["pnpm", "auth:migrate"]
+    environment:
+      DATABASE_URL: postgres://tracebase:tracebase@db:5432/tracebase
+      BETTER_AUTH_URL: http://localhost:3002
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-local-compose-only-not-a-secret-0000000000}
+    depends_on:
+      db:
+        condition: service_healthy
+
+  migrate:
+    profiles: [full]
+    build: ./api
+    image: tracebase-api
+    command: ["python", "-m", "app.migrate"]
+    environment:
+      DATABASE_URL: postgresql://tracebase:tracebase@db:5432/tracebase
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    profiles: [full]
+    # Built by `migrate` (same image); never pulled from a registry.
+    image: tracebase-api
+    pull_policy: never
+    environment:
+      DATABASE_URL: postgresql://tracebase:tracebase@db:5432/tracebase
+      # Keys come from the web container; tokens name the browser-facing origin.
+      AUTH_JWKS_URL: http://web:8080/api/auth/jwks
+      AUTH_ISSUER: http://localhost:3002
+      CORS_ORIGINS: http://localhost:3002
+      # BYOK: pass a real key (openssl rand -base64 32) to keep stored model keys
+      # private. Without one, this dev-only stack seals them with the public
+      # development key (logged at startup). Never do that in production.
+      TRACEBASE_SECRETS_KEY: ${TRACEBASE_SECRETS_KEY:-}
+      TRACEBASE_INSECURE_DEV_SECRETS: "true"
+      # Lets a local Ollama / LM Studio / vLLM serve as an OpenAI-compatible provider.
+      MODEL_BASE_URL_ALLOW_PRIVATE: "true"
+      # Optional: Vertex AI as a server-side provider needs GOOGLE_CLOUD_PROJECT and ADC.
+    ports:
+      - "127.0.0.1:8000:8080"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      web:
+        condition: service_started
+    restart: on-failure
+
+  web:
+    profiles: [full]
+    build: ./web
+    image: tracebase-web
+    environment:
+      DATABASE_URL: postgres://tracebase:tracebase@db:5432/tracebase
+      BETTER_AUTH_URL: http://localhost:3002
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-local-compose-only-not-a-secret-0000000000}
+      API_URL: http://api:8080
+      # No mail provider here: print verification/reset links to `docker compose logs web`.
+      EMAIL_LOG_LINKS: "true"
+    ports:
+      - "127.0.0.1:3002:8080"
+    depends_on:
+      auth-migrate:
+        condition: service_completed_successfully
 
 volumes:
   pgdata:

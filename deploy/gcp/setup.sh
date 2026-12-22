@@ -75,6 +75,10 @@ say "Better Auth secret"
 exists gcloud secrets describe tracebase-better-auth-secret ||
   put_secret tracebase-better-auth-secret "$(openssl rand -base64 32)"
 
+say "BYOK secrets key (seals users' model keys; rotating it makes stored keys unreadable)"
+exists gcloud secrets describe tracebase-secrets-key ||
+  put_secret tracebase-secrets-key "$(openssl rand -base64 32)"
+
 say "Optional secrets (OAuth, email). Press Enter to skip any; re-run setup.sh to add later."
 for pair in GOOGLE_CLIENT_ID:tracebase-google-client-id GOOGLE_CLIENT_SECRET:tracebase-google-client-secret \
             GITHUB_CLIENT_ID:tracebase-github-client-id GITHUB_CLIENT_SECRET:tracebase-github-client-secret \
@@ -94,10 +98,12 @@ API_SA_EMAIL="$API_SA@$PROJECT_ID.iam.gserviceaccount.com"
 WEB_SA_EMAIL="$WEB_SA@$PROJECT_ID.iam.gserviceaccount.com"
 grant_project() { gcloud projects add-iam-policy-binding "$PROJECT_ID" --member "serviceAccount:$1" --role "$2" --condition None >/dev/null; echo "  $2 -> $1"; }
 grant_project "$API_SA_EMAIL" roles/cloudsql.client
-grant_project "$API_SA_EMAIL" roles/aiplatform.user        # Gemini on Vertex AI
+# Only used when deploy.sh runs with ENABLE_VERTEX=true (operator-paid Gemini on Vertex AI).
+grant_project "$API_SA_EMAIL" roles/aiplatform.user
 grant_project "$WEB_SA_EMAIL" roles/cloudsql.client
 grant_secret() { exists gcloud secrets describe "$2" && gcloud secrets add-iam-policy-binding "$2" --member "serviceAccount:$1" --role roles/secretmanager.secretAccessor >/dev/null && echo "  read $2 -> $1" || true; }
 grant_secret "$API_SA_EMAIL" tracebase-db-url-api
+grant_secret "$API_SA_EMAIL" tracebase-secrets-key
 for s in tracebase-db-url-web tracebase-better-auth-secret tracebase-google-client-id tracebase-google-client-secret \
          tracebase-github-client-id tracebase-github-client-secret tracebase-resend-api-key; do
   grant_secret "$WEB_SA_EMAIL" "$s"

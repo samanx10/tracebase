@@ -45,14 +45,17 @@ Auth code lives in the shared kit (`../kit`). Edit it there, then run `node ../k
 
 ## The model
 
-Runs use `fake-triage` by default: a deterministic offline model that searches the runbooks and returns a valid `TriageResult`. No network, no cost, same trace every time. To run on Gemini, set in `api/.env`:
+Runs use `fake:triage` by default: a deterministic offline model that searches the runbooks and returns a valid `TriageResult`. No network, no cost, same trace every time.
+
+Real models run on your own key (BYOK, ADR-003). Versions name a model as `provider:model` (`anthropic:claude-sonnet-5-6`, `openai:gpt-5-mini`, `openai:llama3.1:8b` against a local Ollama, `gemini:gemini-3.5-flash`). To store keys locally, set in `api/.env` either a real sealing key or the dev flag:
 
 ```
-GOOGLE_CLOUD_PROJECT=<your project>
-SAMPLE_AGENT_MODEL=<a Gemini model id, e.g. gemini-3.5-flash>
+TRACEBASE_SECRETS_KEY=<openssl rand -base64 32>
+# or, local only: TRACEBASE_INSECURE_DEV_SECRETS=true
+# for a local OpenAI-compatible server: MODEL_BASE_URL_ALLOW_PRIVATE=true
 ```
 
-then `gcloud auth application-default login`. Models priced in `app/runtime/prices.toml` report cost; any other model shows cost "unknown" rather than $0 until you add it.
+then add a key in Settings (workspace or personal). The API contract is docs/BYOK-API.md. Vertex AI stays available as a server-side provider (`vertex:gemini-…`) with `GOOGLE_CLOUD_PROJECT` and `gcloud auth application-default login`. Models priced in `app/runtime/prices.toml` report cost; any other model shows cost "unknown" rather than $0 until you add it.
 
 The fake reads two lines of the system prompt, so prompt changes can make it better or worse offline: it only searches when the prompt mentions runbooks, and only uses the categories the prompt names. Removing `security|` from the sample prompt is the quickest way to watch the eval gate fail.
 
@@ -114,8 +117,9 @@ not the cloud invoice. Keep billing alerts enabled.
 ## Structured output check
 
 From `api/`, run `uv run python -m benchmarks.validity` for an offline smoke test.
-With Vertex credentials and `GOOGLE_CLOUD_PROJECT`, adding
-`--model gemini-3.5-flash` makes 30 billable generations outside the demo.
+With `--model vertex:gemini-3.5-flash` (Vertex credentials and `GOOGLE_CLOUD_PROJECT`) or
+a BYOK model plus `MODEL_API_KEY` (and `MODEL_BASE_URL` for compatible endpoints), it makes
+30 billable generations outside the demo.
 This measures first-answer schema validity with tools disabled and no repair retry.
 It does not measure classification accuracy or end-to-end agent reliability.
 

@@ -19,6 +19,10 @@ MIGRATE_JOB="tracebase-migrate"
 API_SA="tracebase-api"              # service account names (…@PROJECT.iam.gserviceaccount.com)
 WEB_SA="tracebase-web"
 
+# Vertex AI as a server-side model provider, paid by this GCP project. Off by default:
+# users bring their own model keys (BYOK) and the platform pays for no model calls.
+ENABLE_VERTEX="${ENABLE_VERTEX:-false}"
+
 # Monthly budget alert, in USD. Alerts by email at 50/90/100%. It does NOT stop spending.
 BUDGET_USD="${BUDGET_USD:-15}"
 

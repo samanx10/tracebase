@@ -189,3 +189,54 @@ Error codes changed for monetary refusal (spend_cap) and uncertain paid allowanc
 The separate untracked docs/PROVIDER-NEUTRAL-PLAN.md is a user plan. It was read for
 context and not implemented or modified. Conduit and live Gemini validation remain
 deferred. All related fixes in this batch are bundled into one commit as requested.
+
+## BYOK (uncommitted, branch byok)
+
+Worktree ~/inCoding/nextgen/tracebase-byok, branch `byok` from main 1d07dd5. Nothing is
+committed: the user asked for no commits until they say so. Plan:
+docs/PROVIDER-NEUTRAL-PLAN.md (decisions confirmed 2026-12-22). Design: docs/adr/003-provider-neutral-byok.md.
+Web contract: docs/BYOK-API.md.
+
+Backend done (T1, T2, T3, T5, T6):
+- `provider:model` refs (fake, anthropic, openai incl. compatible base URLs, gemini via
+  AI Studio key, vertex optional/server-side). Legacy `fake-*`/`gemini-*` resolve by alias;
+  no stored row is rewritten. Sample agent now uses `fake:triage`.
+- ModelRouter resolves per run and per model turn: creator's personal key, else workspace
+  key, else `model_key_missing` (terminal, no model call). Rotation applies next turn;
+  deletion stops the run at its next turn. Eval trials use the eval creator.
+- Adapters on the official SDKs (anthropic, openai, google-genai), tested only against
+  local HTTP servers (pytest-httpserver). Checkpoint codec registry; checkpoint.py imports
+  no SDK; old `gemini` checkpoints decode. Errors mapped and redacted (tested).
+- Migration 010: project_model_keys (AES-256-GCM under TRACEBASE_SECRETS_KEY, AAD
+  project|provider|scope|owner), project_settings (daily cap), project_spend, runs.provider
+  and runs.key_scope. Routes: /settings/model-keys (GET, PUT, DELETE, POST verify),
+  /models/providers, /settings/spend (GET, PUT). Demo sessions: 403 on writes.
+- Spend: platform pays nothing. demo_spend reservation only for Vertex. BYOK unpriced
+  models run with cost unknown. Optional per-project daily cap.
+- Deploy: compose `full` profile; docs/DEPLOYMENT.md leads with any container host plus
+  Postgres 17; GCP setup creates `tracebase-secrets-key`; deploy.sh enables Vertex only
+  with ENABLE_VERTEX=true.
+
+Web (T4) and leftovers, done:
+- Settings page (keys per workspace or just me, verify, clear, daily spend cap), version
+  form provider picker with an inline no-key hint, and the same hint beside "Eval against
+  live" on the agent page when the candidate's provider isn't `available` for the caller
+  (`unavailableProvider` in web/lib/models.ts, unit tested).
+- Server actions (settings, release, startRun, reviewRequest) use `requireActionUser`: an
+  unreachable session store returns a form error instead of the app error page
+  (web/lib/action-session.ts, unit tested). Page loads still throw to the error page.
+- API test: a priced BYOK run's spend reaching the project daily cap stops the next run
+  with `spend_cap` before any provider call (test_byok.py).
+- Compose `full` profile verified end to end from a clean volume (project `tracebase-full`):
+  migrate and the new `auth-migrate` service exit 0, API /healthz 200, landing and /login
+  200, email sign-up via the link in the web log (`EMAIL_LOG_LINKS=true`, compose only),
+  sample agent loaded, `fake:triage` run succeeded. Fixes: auth tables were never created,
+  production-mode email threw with no provider, `api` image pull error (`pull_policy: never`),
+  `BETTER_AUTH_SECRET` now overridable.
+- axe (WCAG 2.0/2.1 A, AA) on /login, /app, /app/settings (key forms open), a run page and
+  an agent page (version dialog open): clean. Remaining: `color-contrast` on the landing
+  footer's decorative aria-hidden wordmark (incidental text, left as designed).
+- README updated for BYOK (badge, diagram, stack table, BYOK section, prices.toml).
+
+Not done / not verified: no live provider call was made; prices for OpenAI and the Gemini
+API are unverified estimates. Base-URL private-address checks run at save time only.
