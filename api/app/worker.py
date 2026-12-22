@@ -24,11 +24,12 @@ import socket
 from app import queue
 from app.config import Settings, get_settings
 from app.db import DbPool, create_pool, new_id
+from app.keys import KeyStore, SecretBox
 from app.queue import Lease, LeaseLost
 from app.runtime import agent, evals
 from app.runtime.approval import ApprovalPending, expire_pending
 from app.runtime.fake_model import FakeModelClient
-from app.runtime.model import ModelClient, ModelRouter
+from app.runtime.model import ClientFactory, ModelClient, ModelRouter, ProviderKey
 from app.runtime.termination import close_eval_runs, fail_run
 
 log = logging.getLogger(__name__)
@@ -37,16 +38,48 @@ log = logging.getLogger(__name__)
 RETRY_BACKOFF = (5, 30, 120)
 
 
-def build_models(settings: Settings) -> ModelRouter:
-    clients: dict[str, ModelClient] = {"fake": FakeModelClient()}
-    if settings.google_cloud_project:
-        # Imported lazily: the SDK is only needed when Gemini is enabled.
+def provider_factories() -> dict[str, ClientFactory]:
+    """Builders for the BYOK providers, from a user's key. SDKs load on first use."""
+
+    def anthropic(key: ProviderKey) -> ModelClient:
+        from app.runtime.anthropic_model import AnthropicModelClient
+
+        return AnthropicModelClient(key.api_key)
+
+    def openai(key: ProviderKey) -> ModelClient:
+        from app.runtime.openai_model import OpenAIModelClient
+
+        return OpenAIModelClient(key.api_key, base_url=key.base_url)
+
+    def gemini(key: ProviderKey) -> ModelClient:
         from app.runtime.gemini_model import GeminiModelClient
 
-        clients["gemini"] = GeminiModelClient(
-            settings.google_cloud_project, settings.google_cloud_location
+        return GeminiModelClient(api_key=key.api_key)
+
+    return {"anthropic": anthropic, "openai": openai, "gemini": gemini}
+
+
+def build_models(settings: Settings, keys: KeyStore | None = None) -> ModelRouter:
+    clients: dict[str, ModelClient] = {"fake": FakeModelClient()}
+    if settings.google_cloud_project:
+        # Imported lazily: the SDK is only needed when Vertex AI is enabled.
+        from app.runtime.gemini_model import GeminiModelClient
+
+        clients["vertex"] = GeminiModelClient(
+            project=settings.google_cloud_project, location=settings.google_cloud_location
         )
-    return ModelRouter(clients)
+    if keys is None:
+        box = SecretBox.from_settings(settings)
+        keys = KeyStore(box) if box else None
+    return ModelRouter(
+        clients,
+        factories=provider_factories(),
+        keys=keys.resolve if keys else None,
+        byok_disabled_reason=None
+        if keys
+        else "Model keys are disabled on this server (TRACEBASE_SECRETS_KEY is unset)."
+        " Ask the operator to set it, or use the offline fake models.",
+    )
 
 
 async def process(pool: DbPool, models: ModelRouter, lease: Lease) -> None:

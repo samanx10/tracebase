@@ -29,7 +29,9 @@ def test_signal_closes_http_stream_and_releases_blocked_job(client, caller, api_
                 raise AssertionError("unreachable")
 
         monkeypatch.setattr(
-            worker, "build_models", lambda settings: ModelRouter({"fake": BlockedModel()})
+            worker,
+            "build_models",
+            lambda settings, keys=None: ModelRouter({"fake": BlockedModel()}),
         )
         application = create_app(
             Settings(

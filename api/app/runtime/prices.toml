@@ -1,43 +1,130 @@
-# USD per 1M tokens, per model. Cost is computed from each call's real usage.
+# USD per 1M tokens, keyed by canonical model reference (provider:model). Cost is
+# computed from each call's real usage. Legacy names resolve first (fake-triage is
+# fake:triage; gemini-* is vertex:gemini-* or gemini:gemini-*, see providers.py).
 #
-# A model missing from this table gets cost = NULL ("unknown"), never 0: an
-# unpriced model must not look free. Copy the current numbers from
-# https://cloud.google.com/vertex-ai/generative-ai/pricing when you enable a model,
-# and note the date you checked them.
+# CHECK BEFORE RELYING ON THESE. List prices change; every entry says when and where
+# it was taken. They are for showing users an estimate of what their own key spent
+# and for the optional per-project daily cap. Only server-funded (vertex) calls are
+# refused when unpriced.
 #
-# Rates are Vertex AI Standard tier, global endpoint (deploy.sh sets
-# GOOGLE_CLOUD_LOCATION=global), text input, prompts under 200K tokens. Not modelled:
-# the >200K long-context rate, Priority and Flex/Batch tiers, non-global endpoints
-# (about 10% more), and cache-write or storage charges. Gemini 2.5 models retired on
-# 2026-10-20 and are left out on purpose: they would report a price for a model that
-# no longer serves.
+# A model missing from this table gets cost = NULL ("unknown"), never 0: an unpriced
+# model must not look free. BYOK calls to an unpriced model still run.
+#
+# Not modelled anywhere: long-context surcharges, batch/priority/flex tiers, regional
+# endpoint premiums, and prompt-cache write premiums (cache writes are charged at the
+# plain input rate).
 
-[models."fake-triage"]
+[models."fake:triage"]
 input = 0.0
 cached_input = 0.0
 output = 0.0
 
-# Checked: 2026-12-12.
-[models."gemini-3.5-flash"]
+# ---------------------------------------------------------------- Anthropic (BYOK)
+# Source: Claude API pricing as published in Anthropic's model table, cached
+# 2026-12-10, copied 2026-12-22. Check before relying.
+
+[models."anthropic:claude-opus-5-6"]
+input = 4.00
+cached_input = 0.20
+output = 20.00
+
+[models."anthropic:claude-opus-5-5"]
+input = 4.00
+cached_input = 0.20
+output = 20.00
+
+[models."anthropic:claude-sonnet-5-6"]
+input = 2.00
+cached_input = 0.10
+output = 10.00
+
+[models."anthropic:claude-sonnet-5-5"]
+input = 2.00
+cached_input = 0.10
+output = 10.00
+
+# Prompts up to 100K tokens; longer prompts cost more and are not modelled. The cached
+# rate assumes the usual 10% of input; not confirmed.
+[models."anthropic:claude-haiku-5-5"]
+input = 0.10
+cached_input = 0.01
+output = 0.50
+
+[models."anthropic:claude-fable-5-2"]
+input = 8.00
+cached_input = 0.20
+output = 40.00
+
+# ---------------------------------------------------------------- OpenAI (BYOK)
+# UNVERIFIED: OpenAI list prices as last known (2025-08), copied 2026-12-22 without a
+# fresh check. Check https://openai.com/api/pricing before relying. OpenAI-compatible
+# endpoints (OpenRouter, Groq, Ollama, ...) bill their own way: their models are
+# unpriced here unless you add them.
+
+[models."openai:gpt-5"]
+input = 1.25
+cached_input = 0.125
+output = 10.00
+
+[models."openai:gpt-5-mini"]
+input = 0.25
+cached_input = 0.025
+output = 2.00
+
+[models."openai:gpt-5-nano"]
+input = 0.05
+cached_input = 0.005
+output = 0.40
+
+# ---------------------------------------------------------------- Vertex AI (server)
+# Vertex AI Standard tier, global endpoint (deploy.sh sets GOOGLE_CLOUD_LOCATION=global),
+# text input, prompts under 200K tokens. Checked: 2026-12-12. Source:
+# https://cloud.google.com/vertex-ai/generative-ai/pricing. Gemini 2.5 models retired
+# on 2026-10-20 and are left out on purpose.
+
+[models."vertex:gemini-3.5-flash"]
 input = 1.50
 cached_input = 0.15
 output = 9.00
 
-# Checked: 2026-12-12.
-[models."gemini-3.5-flash-lite"]
+[models."vertex:gemini-3.5-flash-lite"]
 input = 0.30
 cached_input = 0.03
 output = 2.50
 
-# Checked: 2026-12-12.
-[models."gemini-3.1-flash-lite"]
+[models."vertex:gemini-3.1-flash-lite"]
 input = 0.25
 cached_input = 0.025
 output = 1.50
 
-# Checked: 2026-12-12. Standard price from 2027-01-01. Until 2026-12-31 Google bills
-# introductory rates (0.75 / 0.075 / 3.75), so costs recorded before then read high.
-[models."gemini-3.8-flash"]
+# Standard price from 2027-01-01. Until 2026-12-31 Google bills introductory rates
+# (0.75 / 0.075 / 3.75), so costs recorded before then read high.
+[models."vertex:gemini-3.8-flash"]
+input = 1.50
+cached_input = 0.15
+output = 7.50
+
+# ---------------------------------------------------------------- Gemini API (BYOK)
+# ASSUMED equal to the Vertex rates above (checked 2026-12-12), which is how Google
+# has priced the paid tier so far. Not checked against ai.google.dev/pricing; check
+# before relying. Free-tier keys are billed nothing.
+
+[models."gemini:gemini-3.5-flash"]
+input = 1.50
+cached_input = 0.15
+output = 9.00
+
+[models."gemini:gemini-3.5-flash-lite"]
+input = 0.30
+cached_input = 0.03
+output = 2.50
+
+[models."gemini:gemini-3.1-flash-lite"]
+input = 0.25
+cached_input = 0.025
+output = 1.50
+
+[models."gemini:gemini-3.8-flash"]
 input = 1.50
 cached_input = 0.15
 output = 7.50

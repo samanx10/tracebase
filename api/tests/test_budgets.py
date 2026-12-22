@@ -16,7 +16,7 @@ from tests.test_durability import Crash, Model, crash_then_resume, sql, start
 from tests.test_release_api import BETTER_PROMPT, eval_of, new_version
 from tests.test_runs_api import VALID, load_sample, run, text_turn, tool_turn, use_model
 
-PAID = "gemini-3.5-flash"
+PAID = "vertex:gemini-3.5-flash"
 
 
 def test_cached_tokens_count_and_exhaustion_blocks_tools(client, monkeypatch):
@@ -94,7 +94,7 @@ def test_global_reservation_serializes_workers(client, demo, monkeypatch):
 
 def test_demo_charges_actual_usage_and_rejects_over_budget_eval(client, demo, monkeypatch):
     model = Model(replace(text_turn(VALID), model=PAID))
-    client.app.state.models = ModelRouter({"gemini": model, "fake": model})
+    client.app.state.models = ModelRouter({"vertex": model, "fake": model})
     assert run(client, demo)["status"] == "succeeded"
     assert sql(client, "SELECT committed_usd FROM demo_spend") == [
         {"committed_usd": Decimal("0.000060")}
@@ -110,7 +110,7 @@ def test_demo_charges_actual_usage_and_rejects_over_budget_eval(client, demo, mo
 def test_crashed_paid_call_keeps_its_reservation(client, demo, monkeypatch):
     monkeypatch.setattr(get_settings(), "demo_daily_budget_usd", Decimal("0.30"))
     model = Model(Crash(), replace(text_turn(VALID), model=PAID))
-    client.app.state.models = ModelRouter({"gemini": model})
+    client.app.state.models = ModelRouter({"vertex": model})
     rid = start(client, demo)
     crash_then_resume(client)
     assert client.get(f"/runs/{rid}").json()["error_code"] == "usage_unknown"
@@ -133,7 +133,7 @@ def test_gemini_bounds_generation_by_remaining_prompt_allowance(monkeypatch):
         )
 
     models.generate_content_stream = AsyncMock(return_value=stream())
-    client = GeminiModelClient("test", "global")
+    client = GeminiModelClient(project="test")
 
     def generate(limit):
         return asyncio.run(
@@ -160,16 +160,16 @@ def test_all_paid_callers_share_budget(client, caller, monkeypatch, role):
     monkeypatch.setattr(get_settings(), "sample_agent_model", PAID)
     monkeypatch.setattr(get_settings(), "demo_daily_budget_usd", Decimal(0))
     model = Model(replace(text_turn(VALID), model=PAID))
-    client.app.state.models = ModelRouter({"gemini": model})
+    client.app.state.models = ModelRouter({"vertex": model})
     result = run(client, load_sample(client)["id"])
     assert result["error_code"] == "spend_cap"
     assert model.calls == 0
 
 
 def test_signed_in_unpriced_model_is_blocked_before_dispatch(client, monkeypatch):
-    monkeypatch.setattr(get_settings(), "sample_agent_model", "gemini-unpriced")
+    monkeypatch.setattr(get_settings(), "sample_agent_model", "vertex:gemini-unpriced")
     model = Model(text_turn(VALID))
-    client.app.state.models = ModelRouter({"gemini": model})
+    client.app.state.models = ModelRouter({"vertex": model})
     assert run(client, load_sample(client)["id"])["error_code"] == "spend_cap"
     assert model.calls == 0
 
@@ -177,7 +177,7 @@ def test_signed_in_unpriced_model_is_blocked_before_dispatch(client, monkeypatch
 def test_paid_unknown_usage_consumes_allowance_even_with_spare_money(client, demo, monkeypatch):
     monkeypatch.setattr(get_settings(), "demo_daily_budget_usd", Decimal("10"))
     model = Model(Crash(), replace(text_turn(VALID), model=PAID))
-    client.app.state.models = ModelRouter({"gemini": model})
+    client.app.state.models = ModelRouter({"vertex": model})
     rid = start(client, demo)
     crash_then_resume(client)
     result = client.get(f"/runs/{rid}").json()
@@ -196,7 +196,7 @@ def test_paid_unknown_usage_consumes_allowance_even_with_spare_money(client, dem
 def test_uncertain_paid_turn_preserves_prior_confirmed_usage(client, demo, monkeypatch):
     monkeypatch.setattr(get_settings(), "demo_daily_budget_usd", Decimal("10"))
     model = Model(replace(text_turn("bad json"), model=PAID), Crash())
-    client.app.state.models = ModelRouter({"gemini": model})
+    client.app.state.models = ModelRouter({"vertex": model})
     rid = start(client, demo)
     crash_then_resume(client)
     result = client.get(f"/runs/{rid}").json()

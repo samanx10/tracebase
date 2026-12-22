@@ -14,7 +14,7 @@ RunId = Annotated[str, Path(pattern=r"^run_[0-9a-f]{12}$")]
 
 RUN_SELECT = """
 SELECT r.created_by, r.id, r.status, r.agent_id, a.name AS agent_name, a.slug AS agent_slug,
-       r.version_id, r.eval_id, v.number AS version, v.model,
+       r.version_id, r.eval_id, v.number AS version, v.model, r.provider, r.key_scope,
        r.input, r.output, r.error_code, r.error_message,
        r.input_tokens, r.output_tokens,
        -- JSON number for clients; the column keeps exact numeric(12,6).

@@ -14,6 +14,7 @@ from app.config import get_settings
 from app.db import DbConn, new_id, one
 from app.deps import CurrentScope, Pool, Scope
 from app.queue import enqueue
+from app.runtime.providers import equivalent_names, parse_model_ref
 from app.tools import REGISTRY
 
 router = APIRouter(tags=["agents"])
@@ -25,9 +26,17 @@ class VersionFields(BaseModel):
     """What defines a version's behaviour. Changing any of it means a new version."""
 
     system_prompt: str = Field(min_length=1, max_length=20_000)
-    model: str = Field(pattern=r"^(fake|gemini)-[a-z0-9.\-]+$")
+    # provider:model (anthropic:claude-sonnet-5-6, openai:gpt-5-mini, fake:triage), or a
+    # legacy fake-*/gemini-* name. Stored exactly as given: versions are content-hashed.
+    model: str = Field(min_length=3, max_length=160)
     tools: list[str] = Field(default_factory=list, max_length=10)
     max_steps: int = Field(default=6, ge=1, le=20)
+
+    @field_validator("model")
+    @classmethod
+    def known_model(cls, model: str) -> str:
+        parse_model_ref(model)  # ValueError names the problem; the provider is checked here.
+        return model
 
     @field_validator("tools")
     @classmethod
@@ -47,12 +56,19 @@ class RunCreate(BaseModel):
     ticket: str = Field(min_length=1, max_length=4000)
 
 
-def content_hash(body: VersionFields) -> str:
+def content_hash(body: VersionFields, model: str | None = None) -> str:
     """Identity of a version's behaviour: two versions with the same hash behave the same."""
     canonical = json.dumps(
-        [body.system_prompt, body.model, body.tools, body.max_steps], separators=(",", ":")
+        [body.system_prompt, model or body.model, body.tools, body.max_steps],
+        separators=(",", ":"),
     )
     return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def equivalent_hashes(body: VersionFields) -> list[str]:
+    """The hash under every spelling of the same model (fake-triage and fake:triage), so
+    a resubmitted version is recognised whichever spelling either version used."""
+    return sorted({content_hash(body, name) for name in equivalent_names(body.model)})
 
 
 AGENT_SELECT = """

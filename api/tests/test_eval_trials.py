@@ -37,13 +37,16 @@ def test_cache_keys_bind_trial_version_rules_tool_output_input_and_budget():
         "input": {"ticket": "vpn"},
         "recorded_tools": {"a": 1, "b": 2},
     }
-    key = cache_key(case, "hash", 1, 100)
-    assert cache_key({**case, "recorded_tools": {"b": 2, "a": 1}}, "hash", 1, 100) == key
+    ref = "fake:triage"
+    key = cache_key(case, "hash", 1, 100, ref)
+    assert cache_key({**case, "recorded_tools": {"b": 2, "a": 1}}, "hash", 1, 100, ref) == key
     for field in case:
-        assert cache_key({**case, field: None}, "hash", 1, 100) != key
-    assert cache_key(case, "other", 1, 100) != key
-    assert cache_key(case, "hash", 2, 100) != key
-    assert cache_key(case, "hash", 1, 101) != key
+        assert cache_key({**case, field: None}, "hash", 1, 100, ref) != key
+    assert cache_key(case, "other", 1, 100, ref) != key
+    assert cache_key(case, "hash", 2, 100, ref) != key
+    assert cache_key(case, "hash", 1, 101, ref) != key
+    # Switching provider or model invalidates; the key and its scope aren't inputs at all.
+    assert cache_key(case, "hash", 1, 100, "openai:fake-triage") != key
 
 
 def trials(ev, side):

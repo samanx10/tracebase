@@ -24,6 +24,7 @@ from app.db import DbPool, new_id, one
 from app.queue import Lease, LeaseLost, fenced
 from app.runtime.agent import execute_run
 from app.runtime.model import ModelRouter
+from app.runtime.providers import model_ref
 from app.runtime.termination import close_eval_runs
 from app.runtime.triage import TriageResult
 
@@ -154,10 +155,11 @@ async def execute_eval(pool: DbPool, models: ModelRouter, eval_id: str, lease: L
         )
         cases = await cur.fetchall()
         cur = await conn.execute(
-            "SELECT id, content_hash FROM agent_versions WHERE agent_id = %s AND id IN (%s,%s)",
+            "SELECT id, content_hash, model FROM agent_versions"
+            " WHERE agent_id = %s AND id IN (%s,%s)",
             (ev["agent_id"], ev["candidate_version_id"], ev["baseline_version_id"]),
         )
-        hashes = {r["id"]: r["content_hash"] for r in await cur.fetchall()}
+        versions = {r["id"]: r for r in await cur.fetchall()}
 
     try:
         scored = []
@@ -166,7 +168,14 @@ async def execute_eval(pool: DbPool, models: ModelRouter, eval_id: str, lease: L
             for trial in range(1, ev["trials"] + 1):
                 for side, scores in (("candidate", row.candidate), ("baseline", row.baseline)):
                     version_id = ev[f"{side}_version_id"]
-                    key = cache_key(case, hashes[version_id], trial, lease.token_budget)
+                    version = versions[version_id]
+                    key = cache_key(
+                        case,
+                        version["content_hash"],
+                        trial,
+                        lease.token_budget,
+                        _ref(version["model"]),
+                    )
                     scores.append(
                         await _score(pool, models, lease, ev, eval_id, version_id, case, trial, key)
                     )
@@ -202,10 +211,23 @@ async def execute_eval(pool: DbPool, models: ModelRouter, eval_id: str, lease: L
         )
 
 
-def cache_key(case: dict[str, Any], content_hash: str, trial: int, token_budget: int) -> str:
+def _ref(model: str) -> str:
+    try:
+        return str(model_ref(model))
+    except ValueError:
+        return model
+
+
+def cache_key(
+    case: dict[str, Any], content_hash: str, trial: int, token_budget: int, model_ref: str
+) -> str:
+    """Identity of one trial's evidence. `model_ref` is the resolved provider:model, so
+    a legacy name that now resolves elsewhere doesn't reuse old results. The key and
+    its scope are deliberately absent: rotating a key keeps the cache."""
     payload = [
         SCORER,
         content_hash,
+        model_ref,
         case["id"],
         case["input"],
         case["expected"],
@@ -296,6 +318,11 @@ async def _score(
     if run["error_code"] in {
         "model_error",
         "model_unavailable",
+        "model_key_missing",
+        "model_auth_failed",
+        "model_rate_limited",
+        "model_not_found",
+        "model_bad_request",
         "internal_error",
         "model_timeout",
         "spend_cap",

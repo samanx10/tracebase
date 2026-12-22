@@ -88,7 +88,7 @@ def test_unknown_model_cost_is_none():
 
 
 def test_shipped_price_table_prices_the_fake_at_zero():
-    assert cost_usd("fake-triage", Usage(1000, 1000)) == Decimal("0")
+    assert cost_usd("fake:triage", Usage(1000, 1000)) == Decimal("0")
 
 
 # ---------------------------------------------------------------- fake model rules

@@ -10,7 +10,7 @@ from fastapi import APIRouter, HTTPException, Path, status
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field, model_validator
 
-from app.agents import AgentId, VersionFields, content_hash, rollback_target
+from app.agents import AgentId, VersionFields, content_hash, equivalent_hashes, rollback_target
 from app.config import get_settings
 from app.db import DbConn, new_id, one
 from app.deps import CurrentScope, Pool, Scope
@@ -93,8 +93,9 @@ async def create_version(
         # The lock serializes version numbering per agent: max + 1 is safe under it.
         await _lock_agent(conn, scope, agent_id)
         cur = await conn.execute(
-            "SELECT number FROM agent_versions WHERE agent_id = %s AND content_hash = %s",
-            (agent_id, digest),
+            "SELECT number FROM agent_versions WHERE agent_id = %s AND content_hash = ANY(%s)"
+            " ORDER BY number LIMIT 1",
+            (agent_id, equivalent_hashes(body)),
         )
         same = await cur.fetchone()
         if same:

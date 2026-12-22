@@ -1,9 +1,12 @@
-"""Gemini on Vertex AI, through Google's Gen AI SDK.
+"""Gemini through Google's Gen AI SDK: AI Studio with the user's key, or Vertex AI.
 
-Enabled when GOOGLE_CLOUD_PROJECT is set; auth is Application Default Credentials
-(`gcloud auth application-default login` locally, the service account on Cloud Run).
+Two providers share this adapter:
+- `gemini`: the user's AI Studio API key (BYOK), `genai.Client(api_key=...)`.
+- `vertex`: optional and server-side, only when GOOGLE_CLOUD_PROJECT is set; auth
+  is Application Default Credentials and the operator pays.
 Conversion to and from SDK types is pure and unit-tested; the network call is not
-exercised in CI.
+exercised in CI. The SDK's `types.Content` is the provider content (it carries
+thought signatures as bytes); the codec below stores it in checkpoints.
 """
 
 from collections.abc import AsyncIterator, Sequence
@@ -12,18 +15,33 @@ from time import perf_counter
 from typing import Any
 
 from google import genai
+from google.genai import errors as genai_errors
 from google.genai import types
 
+from app.runtime import codecs
 from app.runtime.model import (
     AssistantMessage,
     BudgetExceeded,
     Message,
     ModelError,
+    ModelRefused,
     ModelTurn,
     ToolCall,
     ToolSpec,
     Usage,
     UserMessage,
+    estimate_prompt_tokens,
+)
+from app.runtime.provider_errors import from_status, redact
+
+codecs.register(
+    "gemini",
+    codecs.Codec(
+        handles=lambda c: isinstance(c, types.Content),
+        encode=lambda c: c.model_dump(mode="json", exclude_none=True),
+        # The SDK decodes the base64 thought signatures back to bytes.
+        decode=types.Content.model_validate,
+    ),
 )
 
 
@@ -70,10 +88,16 @@ def to_config(system: str, tools: Sequence[ToolSpec]) -> types.GenerateContentCo
     )
 
 
+# Finish reasons that mean the model (or its safety layer) declined.
+REFUSALS = {"SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "RECITATION"}
+
+
 def from_response(response: types.GenerateContentResponse, model: str) -> ModelTurn:
     candidate = response.candidates[0] if response.candidates else None
     if candidate is None or candidate.content is None:
         reason = candidate.finish_reason if candidate else "no candidates"
+        if str(reason).rsplit(".", 1)[-1] in REFUSALS:
+            raise ModelRefused(f"Gemini declined this request ({reason})")
         raise ModelError(f"Gemini returned no content ({reason})")
 
     calls = tuple(
@@ -134,8 +158,49 @@ async def collect_stream(
 
 
 class GeminiModelClient:
-    def __init__(self, project: str, location: str):
-        self._client: Any = genai.Client(vertexai=True, project=project, location=location)
+    """`GeminiModelClient(api_key=...)` for AI Studio, or `(project=..., location=...)`
+    for Vertex AI with Application Default Credentials."""
+
+    def __init__(
+        self,
+        *,
+        api_key: str | None = None,
+        project: str | None = None,
+        location: str = "global",
+    ):
+        if (api_key is None) == (project is None):
+            raise ValueError("give exactly one of api_key (AI Studio) or project (Vertex AI)")
+        self._key = api_key
+        self._vertex = project is not None
+        self._label = "Vertex AI" if self._vertex else "Gemini"
+        if self._vertex:
+            self._client: Any = genai.Client(vertexai=True, project=project, location=location)
+        else:
+            self._client = genai.Client(api_key=api_key)
+
+    async def _count(
+        self,
+        model: str,
+        system: str,
+        contents: list[types.Content],
+        config: types.GenerateContentConfig,
+        tools: Sequence[ToolSpec],
+    ) -> int:
+        if self._vertex:
+            count = await self._client.aio.models.count_tokens(
+                model=model,
+                contents=contents,
+                config=types.CountTokensConfig(
+                    system_instruction=system,
+                    tools=[t for t in config.tools or [] if isinstance(t, types.Tool)] or None,
+                ),
+            )
+            return count.total_tokens if count.total_tokens is not None else remaining_unknown()
+        # The Gemini API counts contents only; estimate the system prompt and tools.
+        count = await self._client.aio.models.count_tokens(model=model, contents=contents)
+        if count.total_tokens is None:
+            return remaining_unknown()
+        return count.total_tokens + estimate_prompt_tokens(system, [], tools)
 
     async def generate(
         self,
@@ -149,17 +214,10 @@ class GeminiModelClient:
         try:
             contents = to_contents(messages)
             config = to_config(system, tools)
-            count = await self._client.aio.models.count_tokens(
-                model=model,
-                contents=contents,
-                config=types.CountTokensConfig(
-                    system_instruction=system,
-                    tools=[t for t in config.tools or [] if isinstance(t, types.Tool)] or None,
-                ),
-            )
-            if count.total_tokens is None or count.total_tokens >= remaining_tokens:
+            prompt = await self._count(model, system, contents, config, tools)
+            if prompt >= remaining_tokens:
                 raise BudgetExceeded("Prompt leaves no room for a response within the token budget")
-            config.max_output_tokens = remaining_tokens - count.total_tokens
+            config.max_output_tokens = remaining_tokens - prompt
             started = perf_counter()
             chunks = await self._client.aio.models.generate_content_stream(
                 model=model, contents=contents, config=config
@@ -167,5 +225,12 @@ class GeminiModelClient:
             return await collect_stream(chunks, model, started)
         except ModelError:
             raise
-        except Exception as exc:  # SDK raises several error types; all mean the same here.
-            raise ModelError(f"Gemini call failed: {type(exc).__name__}: {exc}") from exc
+        except genai_errors.APIError as exc:
+            raise from_status(self._label, exc.code or 0, exc.message or "", self._key) from None
+        except Exception as exc:  # Transport and SDK errors; all mean the same here.
+            detail = redact(f"{type(exc).__name__}: {exc}", self._key)[:240]
+            raise ModelError(f"{self._label} call failed: {detail}") from None
+
+
+def remaining_unknown() -> int:
+    raise ModelError("Gemini returned no token count")

@@ -1,9 +1,10 @@
 """Where a run resumes after its worker dies: the conversation so far, as JSON.
 
 Messages are stored provider-neutral. The one exception is a provider's own message
-object (AssistantMessage.provider_content): Gemini needs it sent back verbatim on the
-next turn, because its parts carry thought signatures that can't be rebuilt from text.
-It is stored tagged with its provider and restored to the SDK type on load.
+object (AssistantMessage.provider_content): Gemini and Anthropic need it sent back
+verbatim on the next turn, because thinking signatures can't be rebuilt from text.
+It is stored tagged with its provider kind; the codec registry (app/runtime/codecs.py)
+owned by each provider adapter restores it on load. This module imports no SDK.
 """
 
 from dataclasses import dataclass, field
@@ -12,6 +13,7 @@ from typing import Any
 from psycopg.types.json import Jsonb
 
 from app.db import DbConn
+from app.runtime import codecs
 from app.runtime.model import (
     AssistantMessage,
     Message,
@@ -37,27 +39,6 @@ def _uncall(d: dict[str, Any]) -> ToolCall:
     return ToolCall(id=d["id"], name=d["name"], args=d["args"])
 
 
-def _provider(content: Any) -> dict[str, Any] | None:
-    if content is None:
-        return None
-    from google.genai import types
-
-    if isinstance(content, types.Content):
-        return {"kind": "gemini", "content": content.model_dump(mode="json", exclude_none=True)}
-    raise TypeError(f"can't checkpoint provider content of type {type(content).__name__}")
-
-
-def _unprovider(data: dict[str, Any] | None) -> Any:
-    if data is None:
-        return None
-    if data["kind"] == "gemini":
-        from google.genai import types
-
-        # The SDK decodes the base64 thought signatures back to bytes.
-        return types.Content.model_validate(data["content"])
-    raise ValueError(f"unknown provider content kind {data['kind']!r}")
-
-
 def encode(messages: list[Message]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for m in messages:
@@ -69,7 +50,7 @@ def encode(messages: list[Message]) -> list[dict[str, Any]]:
                     "role": "assistant",
                     "text": m.text,
                     "tool_calls": [_call(c) for c in m.tool_calls],
-                    "provider": _provider(m.provider_content),
+                    "provider": codecs.encode(m.provider_content),
                 }
             )
         else:
@@ -87,7 +68,7 @@ def decode(data: list[dict[str, Any]]) -> list[Message]:
                 AssistantMessage(
                     d["text"],
                     tuple(_uncall(c) for c in d["tool_calls"]),
-                    _unprovider(d.get("provider")),
+                    codecs.decode(d.get("provider")),
                 )
             )
         else:

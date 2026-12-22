@@ -1,7 +1,8 @@
 from decimal import Decimal
 from functools import lru_cache
+from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -26,17 +27,33 @@ class Settings(BaseSettings):
     # Postgres for agents, runs and traces (local: docker compose, port 15432).
     database_url: str = "postgresql://tracebase:tracebase@127.0.0.1:15432/tracebase"
 
-    # Model used by "Load sample agent". `fake-triage` runs offline and costs nothing;
-    # set a Gemini model (and the GCP project below) to run the sample on Vertex AI.
-    sample_agent_model: str = "fake-triage"
-    # Vertex AI. Gemini models are enabled only when the project is set.
+    # Model used by "Load sample agent". `fake:triage` runs offline and costs nothing.
+    sample_agent_model: str = "fake:triage"
+    # Vertex AI: an optional, server-side provider (the operator pays). Enabled only
+    # when the project is set; the API needs no cloud credentials otherwise.
     google_cloud_project: str | None = None
     google_cloud_location: str = "global"
+    # Which provider legacy `gemini-*` model names (versions saved before provider:model)
+    # run on. auto: vertex when GOOGLE_CLOUD_PROJECT is set, else gemini (a user key).
+    legacy_gemini_provider: Literal["auto", "gemini", "vertex"] = "auto"
+
+    # BYOK: base64 of 32 random bytes (`openssl rand -base64 32`). Seals users' model
+    # keys (AES-256-GCM). Unset: model keys are disabled and only fake (and vertex,
+    # if configured) models run. Never reuse it across unrelated deployments.
+    tracebase_secrets_key: SecretStr | None = None
+    # Local development only: use a fixed, public key instead. Logged at startup.
+    tracebase_insecure_dev_secrets: bool = False
+    # OpenAI-compatible base URLs that resolve to loopback, private or link-local
+    # addresses are refused (the server would call them). Allow for self-hosted
+    # Ollama, vLLM or LM Studio on the same network.
+    model_base_url_allow_private: bool = False
 
     approval_ttl_seconds: int = Field(default=86400, gt=0, le=604800)
     demo_approval_ttl_seconds: int = Field(default=3600, gt=0, le=604800)
     model_call_timeout_seconds: float = Field(default=120.0, gt=0, le=3600)
     run_token_budget: int = Field(default=32768, gt=0, le=200000)
+    # Shared daily reservation for server-funded calls only (Vertex AI). BYOK calls are
+    # paid by the user's key and never touch it.
     demo_daily_budget_usd: Decimal = Field(default=Decimal("1.00"), ge=0)
 
     # Public demo: runs allowed per demo session (the plan's Day 1 cap).

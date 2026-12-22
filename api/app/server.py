@@ -14,9 +14,10 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app import agents, metrics, progress, release, runs, worker
+from app import agents, metrics, model_keys, progress, release, runs, worker
 from app.config import Settings, get_settings
 from app.db import create_pool
+from app.keys import KeyStore, SecretBox
 from app.main import app as kit_app
 
 KIT_ROUTES = {"/healthz", "/me"}
@@ -32,7 +33,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # Fail at startup, not on the first request, if Postgres is unreachable.
         await pool.open(wait=True, timeout=15)
         app.state.pool = pool
-        app.state.models = worker.build_models(settings)
+        # Without TRACEBASE_SECRETS_KEY, keys is None: BYOK is off, fake models still run.
+        box = SecretBox.from_settings(settings)
+        app.state.keys = KeyStore(box) if box else None
+        app.state.models = worker.build_models(settings, app.state.keys)
         app.state.progress = progress.Progress()
         app.state.shutdown = asyncio.Event()
         listener = asyncio.create_task(app.state.progress.listen(settings.database_url))
@@ -56,7 +60,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[o.strip() for o in settings.cors_origins.split(",") if o.strip()],
-        allow_methods=["GET", "POST", "DELETE"],
+        allow_methods=["GET", "POST", "PUT", "DELETE"],
         allow_headers=["Authorization", "Content-Type"],
     )
     app.router.routes.extend(
@@ -67,6 +71,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(release.router)
     app.include_router(metrics.router)
     app.include_router(progress.router)
+    app.include_router(model_keys.router)
+    app.add_exception_handler(model_keys.ApiError, model_keys.api_error_handler)
     return app
 
 

@@ -37,6 +37,7 @@ from app.runtime.model import (
     UserMessage,
 )
 from app.runtime.pricing import cost_usd
+from app.runtime.providers import ModelRef, model_ref
 from app.runtime.spans import Span, SpanWriter
 from app.runtime.termination import run_totals
 from app.runtime.triage import SCHEMA_HINT, InvalidOutput, parse_triage
@@ -66,7 +67,7 @@ async def execute_run(pool: DbPool, models: ModelRouter, run_id: str, lease: Lea
         cur = await conn.execute(
             "UPDATE runs SET status = 'running', started_at = coalesce(started_at, now())"
             " WHERE id = %s AND status IN ('queued', 'running')"
-            " RETURNING version_id, input, eval_case_id, eval_id",
+            " RETURNING version_id, input, eval_case_id, eval_id, project_id, created_by",
             (run_id,),
         )
         claimed = await cur.fetchone()
@@ -108,17 +109,41 @@ async def execute_run(pool: DbPool, models: ModelRouter, run_id: str, lease: Lea
         async with fenced(pool, lease) as conn:
             await checkpoint.save(conn, run_id, cp)
 
+    # Which provider ran and where its key came from; filled on each model turn.
+    used: dict[str, str | None] = {"provider": None, "key_scope": None}
     try:
-        outcome = await _loop(
-            pool, lease, run_id, spans, models, version, cp, remaining, recorded, uncertain
-        )
+        ref = model_ref(version["model"])
+    except ValueError as exc:
+        ref, invalid = None, _failed("model_unavailable", str(exc))
+    else:
+        used["provider"], invalid = ref.provider, None
+    try:
+        if ref is None:
+            assert invalid is not None
+            outcome = invalid
+        else:
+            outcome = await _loop(
+                pool,
+                lease,
+                run_id,
+                spans,
+                models,
+                version,
+                cp,
+                remaining,
+                recorded,
+                uncertain,
+                ref=ref,
+                owner=(claimed["project_id"], claimed["created_by"]),
+                used=used,
+            )
     except (LeaseLost, ApprovalPending, OperationalError, InterfaceError, PoolTimeout):
         raise
     except Exception as exc:
         log.exception("run %s crashed", run_id)
         outcome = _failed("internal_error", f"{type(exc).__name__}: {exc}")
 
-    await _finish(pool, lease, run_id, spans, cp, version, outcome)
+    await _finish(pool, lease, run_id, spans, cp, version, outcome, used)
 
 
 async def _finish(
@@ -129,6 +154,7 @@ async def _finish(
     cp: Checkpoint,
     version: dict[str, Any],
     outcome: Outcome,
+    used: dict[str, str | None],
 ) -> None:
     async with pool.connection() as conn:
         totals = await run_totals(conn, run_id)
@@ -143,6 +169,7 @@ async def _finish(
             "steps": cp.step,
             "attempt": lease.attempt,
             "token_budget": lease.token_budget,
+            **{k: v for k, v in used.items() if v},
             **({"error_code": outcome.error_code} if outcome.error_code else {}),
         },
         **totals,
@@ -150,7 +177,8 @@ async def _finish(
     async with fenced(pool, lease) as conn:
         await conn.execute(
             "UPDATE runs SET status = %s, output = %s, error_code = %s, error_message = %s,"
-            " input_tokens = %s, output_tokens = %s, cost_usd = %s, finished_at = now()"
+            " input_tokens = %s, output_tokens = %s, cost_usd = %s, finished_at = now(),"
+            " provider = %s, key_scope = coalesce(%s, key_scope)"
             " WHERE id = %s",
             (
                 outcome.status,
@@ -160,6 +188,8 @@ async def _finish(
                 totals["input_tokens"],
                 totals["output_tokens"],
                 totals["cost_usd"],
+                used["provider"],
+                used["key_scope"],
                 run_id,
             ),
         )
@@ -176,12 +206,12 @@ async def _loop(
     remaining: int,
     recorded: dict[str, dict[str, Any]] | None,
     uncertain: bool = False,
+    *,
+    ref: ModelRef,
+    owner: tuple[str, str],
+    used: dict[str, str | None],
 ) -> Outcome:
-    model = version["model"]
-    try:
-        client = models.client_for(model)
-    except ModelUnavailable as exc:
-        return _failed("model_unavailable", str(exc))
+    project, creator = owner
 
     tools = {name: REGISTRY[name] for name in version["tools"] if name in REGISTRY}
     specs = [t.spec for t in tools.values()]
@@ -248,15 +278,38 @@ async def _loop(
             return _failed(
                 "max_steps_exceeded", f"No valid answer within {version['max_steps']} steps"
             )
+        # The key is looked up for every turn: a rotated key applies now, and a deleted
+        # one stops the run here instead of failing mid-call.
+        try:
+            resolved = await models.resolve(
+                pool, project=project, user=creator, ref=ref, is_demo=lease.is_demo
+            )
+            if resolved.funding != "free":
+                await budget.check_project_cap(pool, project)
+        except ModelUnavailable as exc:
+            return _failed(exc.code, str(exc))
+        except SpendLimitExceeded as exc:
+            return _failed("spend_cap", str(exc))
+        used["key_scope"] = resolved.key_scope
+        paid = resolved.funding != "free"
         cp.step += 1
         async with spans.span(
-            kind="llm", name="llm.generate", input={"step": cp.step, "messages": len(cp.messages)}
+            kind="llm",
+            name=f"llm.{ref.provider}",
+            input={"step": cp.step, "messages": len(cp.messages)},
         ) as llm:
-            llm.attrs = {"model": model, "step": cp.step}
+            llm.attrs = {
+                "model": ref.model,
+                "model_ref": str(ref),
+                "provider": ref.provider,
+                "step": cp.step,
+                **({"key_scope": resolved.key_scope} if resolved.key_scope else {}),
+            }
             reservation = None
             try:
-                reservation = await budget.reserve(pool, lease, model, remaining)
-                if not model.startswith("fake-"):
+                if resolved.funding == "server":
+                    reservation = await budget.reserve(pool, lease, str(ref), remaining)
+                if paid:
                     # Persist before dispatch so a lost worker cannot restore unknown usage.
                     llm.attrs["reserved_tokens"] = remaining
                     async with fenced(pool, lease) as conn:
@@ -265,9 +318,9 @@ async def _loop(
                             (Jsonb(llm.attrs), llm.id, run_id),
                         )
                 async with asyncio.timeout(get_settings().model_call_timeout_seconds):
-                    turn = await client.generate(
+                    turn = await resolved.client.generate(
                         remaining_tokens=remaining,
-                        model=model,
+                        model=ref.model,
                         system=version["system_prompt"],
                         messages=cp.messages,
                         tools=specs,
@@ -281,6 +334,7 @@ async def _loop(
             except ModelError as exc:
                 llm.status = "error"
                 llm.attrs["error"] = str(exc)[:300]
+                llm.attrs["error_code"] = exc.code
                 if isinstance(exc, SpendLimitExceeded):
                     return _failed("spend_cap", str(exc))
                 if isinstance(exc, BudgetExceeded):
@@ -293,9 +347,9 @@ async def _loop(
                         )
                     await budget.settle(pool, lease, reservation, Decimal(0))
                     return _failed("budget_exceeded", str(exc))
-                return _failed("model_error", str(exc))
+                return _failed(exc.code, str(exc))
 
-            llm.cost_usd = cost_usd(turn.model, turn.usage)
+            llm.cost_usd = cost_usd(str(ref), turn.usage)
             llm.output = {
                 "text": turn.text,
                 "tool_calls": [{"name": c.name, "args": c.args} for c in turn.tool_calls],
@@ -310,6 +364,8 @@ async def _loop(
             llm.input_tokens = turn.usage.input_tokens + turn.usage.cached_input_tokens
             llm.output_tokens = turn.usage.output_tokens
         await budget.settle(pool, lease, reservation, llm.cost_usd)
+        if paid:
+            await budget.record_project_spend(pool, lease, project, llm.cost_usd)
         remaining -= (
             turn.usage.input_tokens + turn.usage.cached_input_tokens + turn.usage.output_tokens
         )

@@ -6,6 +6,8 @@ finished when the test reads it.
 
 from collections.abc import Sequence
 
+import pytest
+
 from app.runtime.fake_model import FakeModelClient
 from app.runtime.model import (
     Message,
@@ -84,7 +86,7 @@ def use_model(client, model_client) -> None:
 def test_sample_agent_runs_and_produces_a_full_trace(client):
     agent = load_sample(client)
     assert agent["slug"] == "it-triage" and agent["live_version"] == 1
-    assert agent["model"] == "fake-triage" and agent["tools"] == ["search_runbooks"]
+    assert agent["model"] == "fake:triage" and agent["tools"] == ["search_runbooks"]
 
     result = run(client, agent["id"])
 
@@ -99,9 +101,9 @@ def test_sample_agent_runs_and_produces_a_full_trace(client):
     spans = result["spans"]
     assert [(s["seq"], s["kind"], s["name"]) for s in spans] == [
         (0, "agent", "agent.run"),
-        (1, "llm", "llm.generate"),
+        (1, "llm", "llm.fake"),
         (2, "tool", "tool.search_runbooks"),
-        (3, "llm", "llm.generate"),
+        (3, "llm", "llm.fake"),
     ]
     root = spans[0]
     assert all(s["parent_id"] == root["id"] for s in spans[1:])
@@ -239,11 +241,21 @@ def test_bad_tool_arguments_go_back_to_the_model(client):
     assert result["spans"][2]["output"]["error"] == "invalid_args"
 
 
-def test_unconfigured_model_fails_clearly(client):
-    body = {"name": "G", "slug": "g", "system_prompt": "p", "model": "gemini-test", "tools": []}
+@pytest.mark.parametrize(
+    "model,code",
+    [
+        # Legacy gemini-* resolves to the user's Gemini key when no GCP project is set.
+        ("gemini-test", "model_key_missing"),
+        ("vertex:gemini-test", "model_unavailable"),
+    ],
+)
+def test_unconfigured_model_fails_clearly(client, model, code):
+    body = {"name": "G", "slug": "g", "system_prompt": "p", "model": model, "tools": []}
     agent = client.post("/agents", json=body).json()
     result = run(client, agent["id"])
-    assert result["status"] == "failed" and result["error_code"] == "model_unavailable"
+    assert result["status"] == "failed" and result["error_code"] == code
+    assert result["spans"][0]["attrs"]["error_code"] == code
+    assert [s["kind"] for s in result["spans"]] == ["agent"]  # no model turn was spent
 
 
 def test_unpriced_model_reports_unknown_cost_not_zero(client):
