@@ -38,7 +38,7 @@ For web checks use cd web, pnpm lint, pnpm exec tsc --noEmit and pnpm test. pnpm
 - Cloud Run streaming, durability, scale-to-zero behavior and deployment validation.
 - Phase E proof, final benchmarks and demo.
 
-Apply migrations through 008 before starting updated workers. Stop old writers first. Migration 008 widens span durations and can lock or rewrite a large spans table. Deployment requires a reviewed maintenance plan. No production migration was performed here.
+Apply migrations through 009 before starting updated workers. Stop old writers first. Migration 008 widens span durations and can lock or rewrite a large spans table. Deployment requires a reviewed maintenance plan. No production migration was performed here.
 
 ## Audit remediation in progress
 
@@ -162,3 +162,30 @@ rolled it back and reopened the original eval. The page explained that its
 evidence was already used and exposed no Promote action. Axe and overflow checks
 passed at 375 and 1440 with no page errors. Local evidence is under
 /Users/samanpandey/.codex/visualizations/2026/12/13/01a26daa-353d-72e2-9e73-649a9bb3437b/audit-promotion.
+
+## Approval expiry and eval failure classification batch
+
+The user requested multiple related fixes in one commit. This batch adds migration
+009 and configurable pending approval lifetimes. Defaults chosen are 24 hours for
+regular workspaces and one hour for demos. Existing rows receive requested_at plus
+24 hours, so already-old pending approvals will cancel after workers start. No
+production migration has run. Only pending requests expire; an approval already
+recorded remains durable across queue delays. Workers sweep batches of 100, and
+late decisions cancel atomically before returning 409, even without a worker.
+
+Run token exhaustion keeps budget_exceeded and now scores as a behavior failure
+in evals. Monetary reservation refusal uses spend_cap and interrupts the eval.
+Uncertain paid-call allowance exhaustion uses usage_unknown and remains an
+operational interruption. Forbidden tool requests survive scoring when the run
+subsequently exhausts its token budget. Provider refusal classification and
+retry semantics remain open, with live Gemini validation deferred.
+
+This combined batch passed 161 API tests, 23 web tests, all lint/type/format checks
+and a production build. Browser evidence under the local audit-expiry directory
+confirmed automatic expiry removes decision controls and renders Request expired,
+with clean axe and overflow at 375 and 1440. No production migration ran.
+Error codes changed for monetary refusal (spend_cap) and uncertain paid allowance
+(usage_unknown). Clients should distinguish those from behavior budget_exceeded.
+The separate untracked docs/PROVIDER-NEUTRAL-PLAN.md is a user plan. It was read for
+context and not implemented or modified. Conduit and live Gemini validation remain
+deferred. All related fixes in this batch are bundled into one commit as requested.

@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException, Path, Query, status
 from pydantic import BaseModel
 
 from app.deps import CurrentScope, Pool
+from app.runtime.approval import cancel_waiting
 
 router = APIRouter(tags=["runs"])
 
@@ -66,7 +67,8 @@ async def get_run(run_id: RunId, scope: CurrentScope, pool: Pool) -> dict[str, A
         )
         spans = await cur.fetchall()
         cur = await conn.execute(
-            "SELECT id,step,call_index,tool,args,requested_at,decision,decided_at,decided_by"
+            "SELECT id,step,call_index,tool,args,requested_at,expires_at,"
+            " decision,decided_at,decided_by"
             " FROM approvals WHERE run_id=%s ORDER BY step,call_index",
             (run_id,),
         )
@@ -95,7 +97,8 @@ class Review(BaseModel):
 async def pending_approvals(scope: CurrentScope, pool: Pool) -> dict[str, Any]:
     async with pool.connection() as conn:
         cur = await conn.execute(
-            """SELECT count(*) OVER () AS total,p.id,p.run_id,p.tool,p.args,p.requested_at,
+            """SELECT count(*) OVER () AS total,p.id,p.run_id,p.tool,p.args,
+                      p.requested_at,p.expires_at,
                       a.name AS agent_name
                FROM approvals p JOIN runs r ON r.id=p.run_id JOIN agents a ON a.id=r.agent_id
                WHERE r.project_id=%s AND p.decision='pending' AND (NOT %s OR r.created_by=%s)
@@ -119,7 +122,8 @@ async def decide_approval(
 ) -> dict[str, str]:
     async with pool.connection() as conn:
         cur = await conn.execute(
-            """SELECT p.decision FROM approvals p JOIN runs r ON r.id=p.run_id
+            """SELECT p.decision
+               FROM approvals p JOIN runs r ON r.id=p.run_id
                WHERE p.id=%s AND r.id=%s AND r.project_id=%s AND (NOT %s OR r.created_by=%s)
                FOR UPDATE OF p""",
             (approval_id, run_id, scope.project, scope.is_demo, scope.user),
@@ -129,32 +133,36 @@ async def decide_approval(
             raise HTTPException(404, "Approval not found")
         if row["decision"] != "pending":
             raise HTTPException(409, "This request has already been reviewed.")
+        # Re-read the deadline after acquiring the row lock.
+        cur = await conn.execute(
+            "SELECT expires_at<=clock_timestamp() AS expired FROM approvals WHERE id=%s",
+            (approval_id,),
+        )
+        deadline = await cur.fetchone()
+        assert deadline is not None
+        expired = deadline["expired"]
+        decision = "expired" if expired else body.decision
         await conn.execute(
             "UPDATE approvals SET decision=%s,decided_at=now(),decided_by=%s WHERE id=%s",
-            (body.decision, scope.user, approval_id),
+            (decision, "system" if expired else scope.user, approval_id),
         )
-        cancel = body.decision == "cancelled"
-        cur = await conn.execute(
-            "UPDATE jobs SET status=%s,run_after=now(),finished_at=CASE WHEN %s THEN now() END"
-            " WHERE run_id=%s AND status='waiting_approval'",
-            ("done" if cancel else "queued", cancel, run_id),
-        )
-        if cur.rowcount != 1:
-            raise HTTPException(409, "The job is no longer waiting.")
+        cancel = decision in ("cancelled", "expired")
         if cancel:
-            await conn.execute(
-                """UPDATE spans SET status='error',ended_at=now(),
-                   duration_ms=greatest(0,extract(epoch FROM now()-started_at)*1000)::bigint,
-                   attrs=attrs || '{"error":"cancelled"}'::jsonb
-                   WHERE run_id=%s AND status='running'""",
+            await cancel_waiting(conn, run_id, "approval_expired" if expired else "cancelled")
+        else:
+            cur = await conn.execute(
+                "UPDATE jobs SET status='queued',run_after=now()"
+                " WHERE run_id=%s AND status='waiting_approval'",
                 (run_id,),
             )
-        state = "cancelled" if cancel else "queued"
-        cur = await conn.execute(
-            "UPDATE runs SET status=%s,finished_at=CASE WHEN %s THEN now() END"
-            " WHERE id=%s AND status='waiting_approval'",
-            (state, cancel, run_id),
-        )
-        if cur.rowcount != 1:
-            raise HTTPException(409, "The run is no longer waiting.")
-        return {"status": state}
+            if cur.rowcount != 1:
+                raise HTTPException(409, "The job is no longer waiting.")
+            cur = await conn.execute(
+                "UPDATE runs SET status='queued' WHERE id=%s AND status='waiting_approval'",
+                (run_id,),
+            )
+            if cur.rowcount != 1:
+                raise HTTPException(409, "The run is no longer waiting.")
+    if expired:
+        raise HTTPException(409, "This approval expired. Start a new run.")
+    return {"status": "cancelled" if cancel else "queued"}

@@ -31,6 +31,7 @@ from app.runtime.model import (
     ModelError,
     ModelRouter,
     ModelUnavailable,
+    SpendLimitExceeded,
     ToolCall,
     ToolResultMessage,
     UserMessage,
@@ -88,11 +89,15 @@ async def execute_run(pool: DbPool, models: ModelRouter, run_id: str, lease: Lea
         # A worker may have persisted usage before it could checkpoint the turn.
         cur = await conn.execute(
             "SELECT coalesce(sum(CASE WHEN status='ok' THEN input_tokens + output_tokens"
-            " ELSE coalesce((attrs->>'reserved_tokens')::int,0) END),0) AS used FROM spans"
+            " ELSE coalesce((attrs->>'reserved_tokens')::int,0) END),0) AS used,"
+            " coalesce(sum((attrs->>'reserved_tokens')::int) FILTER (WHERE status<>'ok'),0)"
+            " AS uncertain FROM spans"
             " WHERE run_id = %s AND kind = 'llm'",
             (run_id,),
         )
-        remaining = lease.token_budget - (await one(cur))["used"]
+        usage = await one(cur)
+        remaining = lease.token_budget - usage["used"]
+        uncertain = bool(usage["uncertain"])
 
     spans = await SpanWriter.resume(pool, run_id, lease, cp.root_span_id if cp else None)
     await spans.abandon_open(keep=spans.root_id)
@@ -104,7 +109,9 @@ async def execute_run(pool: DbPool, models: ModelRouter, run_id: str, lease: Lea
             await checkpoint.save(conn, run_id, cp)
 
     try:
-        outcome = await _loop(pool, lease, run_id, spans, models, version, cp, remaining, recorded)
+        outcome = await _loop(
+            pool, lease, run_id, spans, models, version, cp, remaining, recorded, uncertain
+        )
     except (LeaseLost, ApprovalPending, OperationalError, InterfaceError, PoolTimeout):
         raise
     except Exception as exc:
@@ -168,6 +175,7 @@ async def _loop(
     cp: Checkpoint,
     remaining: int,
     recorded: dict[str, dict[str, Any]] | None,
+    uncertain: bool = False,
 ) -> Outcome:
     model = version["model"]
     try:
@@ -184,6 +192,11 @@ async def _loop(
 
     while True:
         if remaining <= 0:
+            if uncertain:
+                return _failed(
+                    "usage_unknown",
+                    "An interrupted paid call has unconfirmed usage and no remaining allowance",
+                )
             return _failed("budget_exceeded", "Run token budget exhausted")
         pending = checkpoint.pending_calls(cp.messages)
         if pending:
@@ -268,7 +281,16 @@ async def _loop(
             except ModelError as exc:
                 llm.status = "error"
                 llm.attrs["error"] = str(exc)[:300]
+                if isinstance(exc, SpendLimitExceeded):
+                    return _failed("spend_cap", str(exc))
                 if isinstance(exc, BudgetExceeded):
+                    llm.attrs.pop("reserved_tokens", None)
+                    async with fenced(pool, lease) as conn:
+                        await conn.execute(
+                            "UPDATE spans SET attrs=attrs-'reserved_tokens'"
+                            " WHERE id=%s AND run_id=%s",
+                            (llm.id, run_id),
+                        )
                     await budget.settle(pool, lease, reservation, Decimal(0))
                     return _failed("budget_exceeded", str(exc))
                 return _failed("model_error", str(exc))

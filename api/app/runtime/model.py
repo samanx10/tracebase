@@ -77,6 +77,10 @@ class BudgetExceeded(ModelError):
     """A model call would exceed the run or demo allowance."""
 
 
+class SpendLimitExceeded(BudgetExceeded):
+    """A paid call cannot reserve its monetary budget before dispatch."""
+
+
 class ModelUnavailable(ModelError):
     """No client is configured for this model (e.g. Gemini without a GCP project)."""
 

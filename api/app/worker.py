@@ -26,7 +26,7 @@ from app.config import Settings, get_settings
 from app.db import DbPool, create_pool, new_id
 from app.queue import Lease, LeaseLost
 from app.runtime import agent, evals
-from app.runtime.approval import ApprovalPending
+from app.runtime.approval import ApprovalPending, expire_pending
 from app.runtime.fake_model import FakeModelClient
 from app.runtime.model import ModelClient, ModelRouter
 from app.runtime.termination import close_eval_runs, fail_run
@@ -142,6 +142,12 @@ class Worker:
     async def run(self, stop: asyncio.Event) -> None:
         log.info("worker %s started (concurrency %s)", self.owner, self.concurrency)
         while not stop.is_set():
+            try:
+                await expire_pending(self.pool)
+            except Exception:
+                log.exception("approval expiry failed")
+            if stop.is_set():
+                break
             lease = None
             if len(self._running) < self.concurrency:
                 try:

@@ -186,3 +186,54 @@ def test_opt_in_through_sample_release_and_review(client):
         "tool.search_runbooks",
         "tool.reset_password",
     ]
+
+
+@pytest.mark.parametrize("sweep", [True, False])
+def test_expired_approval_cancels_without_executing(client, sweep):
+    from app.runtime.approval import expire_pending
+
+    _, rid, url = hold(client)
+    sql(client, "UPDATE approvals SET expires_at=now()-interval '1 second' WHERE run_id=%s", rid)
+    if sweep:
+        assert client.portal.call(expire_pending, client.app.state.pool) == 1
+        assert client.portal.call(expire_pending, client.app.state.pool) == 0
+    assert client.post(url, json={"decision": "approved"}).status_code == 409
+    result = client.get(f"/runs/{rid}").json()
+    assert result["status"] == "cancelled" and result["error_code"] == "approval_expired"
+    assert result["approvals"][0]["decision"] == "expired"
+    assert result["approvals"][0]["decided_by"] == "system"
+    assert all(span["status"] != "running" for span in result["spans"])
+    assert not client.get("/approvals").json()["approvals"]
+    assert not sql(client, "SELECT * FROM tool_executions WHERE run_id=%s", rid)
+    assert sql(client, "SELECT status FROM jobs WHERE run_id=%s", rid) == [{"status": "done"}]
+    assert drain(client) == 0
+
+
+def test_running_worker_expires_orphaned_request(client):
+    import asyncio
+
+    from app import worker
+    from app.config import get_settings
+
+    _, rid, _ = hold(client)
+    sql(client, "UPDATE approvals SET expires_at=now()-interval '1 second' WHERE run_id=%s", rid)
+
+    async def scenario():
+        stop = asyncio.Event()
+        settings = get_settings().model_copy(update={"worker_poll_seconds": 0.01})
+        instance = worker.from_settings(client.app.state.pool, client.app.state.models, settings)
+        task = asyncio.create_task(instance.run(stop))
+        try:
+            async with asyncio.timeout(2):
+                while True:
+                    async with client.app.state.pool.connection() as conn:
+                        cur = await conn.execute("SELECT status FROM runs WHERE id=%s", (rid,))
+                        if (await cur.fetchone())["status"] == "cancelled":
+                            break
+                    await asyncio.sleep(0.01)
+        finally:
+            stop.set()
+            await task
+
+    client.portal.call(scenario)
+    assert not client.get("/approvals").json()["approvals"]

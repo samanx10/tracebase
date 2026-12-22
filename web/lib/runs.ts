@@ -65,10 +65,11 @@ export type PendingApproval = {
   tool: string;
   args: Record<string, unknown>;
   requested_at: string;
+  expires_at: string;
 };
 
 export type Approval = Omit<PendingApproval, "run_id" | "agent_name"> & {
-  decision: "pending" | "approved" | "denied" | "cancelled";
+  decision: "pending" | "approved" | "denied" | "cancelled" | "expired";
   decided_at: string | null;
   decided_by: string | null;
   step: number;

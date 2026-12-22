@@ -103,7 +103,7 @@ def test_demo_charges_actual_usage_and_rejects_over_budget_eval(client, demo, mo
     candidate = new_version(client, demo, BETTER_PROMPT)
     result = eval_of(client, demo, candidate["id"])
     assert result["status"] == "error" and result["verdict"] is None
-    assert run(client, demo)["error_code"] == "budget_exceeded"
+    assert run(client, demo)["error_code"] == "spend_cap"
     assert model.calls == 2  # first offline candidate ran, paid baseline was blocked
 
 
@@ -113,7 +113,7 @@ def test_crashed_paid_call_keeps_its_reservation(client, demo, monkeypatch):
     client.app.state.models = ModelRouter({"gemini": model})
     rid = start(client, demo)
     crash_then_resume(client)
-    assert client.get(f"/runs/{rid}").json()["error_code"] == "budget_exceeded"
+    assert client.get(f"/runs/{rid}").json()["error_code"] == "usage_unknown"
     assert model.calls == 1
 
 
@@ -162,7 +162,7 @@ def test_all_paid_callers_share_budget(client, caller, monkeypatch, role):
     model = Model(replace(text_turn(VALID), model=PAID))
     client.app.state.models = ModelRouter({"gemini": model})
     result = run(client, load_sample(client)["id"])
-    assert result["error_code"] == "budget_exceeded"
+    assert result["error_code"] == "spend_cap"
     assert model.calls == 0
 
 
@@ -170,7 +170,7 @@ def test_signed_in_unpriced_model_is_blocked_before_dispatch(client, monkeypatch
     monkeypatch.setattr(get_settings(), "sample_agent_model", "gemini-unpriced")
     model = Model(text_turn(VALID))
     client.app.state.models = ModelRouter({"gemini": model})
-    assert run(client, load_sample(client)["id"])["error_code"] == "budget_exceeded"
+    assert run(client, load_sample(client)["id"])["error_code"] == "spend_cap"
     assert model.calls == 0
 
 
@@ -181,7 +181,7 @@ def test_paid_unknown_usage_consumes_allowance_even_with_spare_money(client, dem
     rid = start(client, demo)
     crash_then_resume(client)
     result = client.get(f"/runs/{rid}").json()
-    assert result["error_code"] == "budget_exceeded"
+    assert result["error_code"] == "usage_unknown"
     assert model.calls == 1
     (uncertain,) = [s for s in result["spans"] if s["kind"] == "llm"]
     assert uncertain["attrs"]["reserved_tokens"] == get_settings().run_token_budget
@@ -200,7 +200,7 @@ def test_uncertain_paid_turn_preserves_prior_confirmed_usage(client, demo, monke
     rid = start(client, demo)
     crash_then_resume(client)
     result = client.get(f"/runs/{rid}").json()
-    assert result["error_code"] == "budget_exceeded" and model.calls == 2
+    assert result["error_code"] == "usage_unknown" and model.calls == 2
     assert result["input_tokens"] == 10 and result["output_tokens"] == 5
     assert result["cost_usd"] is None
     spans = [s for s in result["spans"] if s["kind"] == "llm"]

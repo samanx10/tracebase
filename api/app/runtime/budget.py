@@ -6,7 +6,7 @@ from decimal import ROUND_UP, Decimal
 from app.config import get_settings
 from app.db import DbPool
 from app.queue import Lease, fenced
-from app.runtime.model import BudgetExceeded
+from app.runtime.model import SpendLimitExceeded
 from app.runtime.pricing import CENT_FRACTIONS, PER_TOKEN, load_prices
 
 
@@ -17,7 +17,7 @@ async def reserve(
         return None
     rates = load_prices().get(model)
     if not rates:
-        raise BudgetExceeded("Paid execution requires a priced model")
+        raise SpendLimitExceeded("Paid execution requires a priced model")
     amount = (max(rates.values()) * remaining / PER_TOKEN).quantize(
         CENT_FRACTIONS, rounding=ROUND_UP
     )
@@ -36,7 +36,7 @@ async def reserve(
             row = await cur.fetchone()
             if row:
                 return row["day"], amount
-    raise BudgetExceeded("Insufficient daily model budget for this model call")
+    raise SpendLimitExceeded("Insufficient daily model budget for this model call")
 
 
 async def settle(

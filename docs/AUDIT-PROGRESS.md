@@ -19,6 +19,10 @@ Source findings are in the local docs/AUDIT.md review against 07ebb1d. This ledg
 | TB-019 | Fixed for newly dispatched paid calls | Persisted token allowance prevents interrupted paid calls from receiving another full allowance. Confirmed usage remains actual usage and uncertain paid cost stays unknown. Offline fake calls retain crash recovery. Existing historical spans without reservation metadata cannot be reconstructed. |
 | TB-025 | Fixed locally | Promotion evidence is single-use. Used evals stay non-promotable after rollback, and the locked API path rejects reuse. A new evaluation can still promote. No migration was required. |
 | TB-026 | Claim corrected, live calibration deferred | STATUS now describes deterministic offline comparisons as release-logic checks, not a measured false-failure rate for sampling providers. Zero tolerance remains uncalibrated for live models. |
+| TB-023 | Fixed locally | Migration 009 adds pending approval deadlines, worker expiry cleanup, and locked late-decision rejection. Expiry cancels the waiting run/job without tool execution. Defaults are 24 hours regular and one hour demo. Old pending rows use requested_at plus 24 hours. |
+| TB-024 | Partially fixed | Token exhaustion now scores as failed behavior with forbidden-tool evidence retained. spend_cap and usage_unknown interrupt evals operationally. Provider refusal classification remains open. |
+| TB-027 | Partially fixed by prior recovery work | Connection/pool errors while closing spans reach job retry. Paid unknown usage is conservatively reserved. Lost returned usage cannot be reconstructed after a failed write and process loss. |
+| TB-028 | Fixed by prior TB-017 accounting | Exhausted run and eval cleanup preserves confirmed span usage and known costs. |
 | TB-020 | Fixed locally | Tool requests on the last model step fail before tool execution or approval. Invalid final output retains invalid_output. Tests cover low-risk and high-risk tools and final invalid JSON. |
 | TB-017 | Fixed locally | Normal completion and give-up share span-based usage totals. Exhaustion tests verify recorded tokens and known cost persist. |
 | TB-032 | Fixed in 20302c3 | Version submissions normalize browser line endings. Unchanged version rejected in browser verification. |
@@ -41,3 +45,9 @@ passed browser confirmation, keyboard and reload tests with four clean axe scans
 A sidebar refresh gap after sample loading found by QA was corrected by
 revalidating the shared layout. A final Chrome check verified the loaded agent
 appears immediately in navigation. No production case data was removed.
+
+Approval-expiry and budget-classification batch passed 161 API tests, 23 web tests,
+Ruff, formatting, Pyright, ESLint, TypeScript and production build. A worker-driven
+expiry browser check verified Request expired and absence of decision controls,
+with clean axe and overflow checks at 375 and 1440. All migrations and fixtures
+were local and disposable. No Conduit or live Gemini validation was performed.

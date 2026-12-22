@@ -2,10 +2,12 @@
 
 from psycopg.types.json import Jsonb
 
-from app.db import DbPool, new_id
+from app.config import get_settings
+from app.db import DbConn, DbPool, new_id
 from app.queue import Lease, fenced
 from app.runtime import checkpoint
 from app.runtime.model import ToolCall
+from app.runtime.termination import run_totals
 
 
 class ApprovalPending(Exception):
@@ -36,18 +38,25 @@ async def review(
         # Earlier calls in a multi-call turn may already have returned.
         await checkpoint.save(conn, run_id, cp)
         await conn.execute(
-            "INSERT INTO approvals (id,run_id,step,call_index,tool,args)"
-            " VALUES (%s,%s,%s,%s,%s,%s)",
-            (new_id("apr"), run_id, cp.step, index, call.name, Jsonb(call.args)),
+            "INSERT INTO approvals (id,run_id,step,call_index,tool,args,expires_at)"
+            " VALUES (%s,%s,%s,%s,%s,%s,now()+%s*interval '1 second')",
+            (
+                new_id("apr"),
+                run_id,
+                cp.step,
+                index,
+                call.name,
+                Jsonb(call.args),
+                get_settings().demo_approval_ttl_seconds
+                if lease.is_demo
+                else get_settings().approval_ttl_seconds,
+            ),
         )
+        totals = await run_totals(conn, run_id)
         await conn.execute(
-            """UPDATE runs SET status='waiting_approval',
-            (input_tokens,output_tokens,cost_usd) = (
-                SELECT coalesce(sum(input_tokens),0),coalesce(sum(output_tokens),0),
-                       CASE WHEN bool_and(cost_usd IS NOT NULL) THEN sum(cost_usd) END
-                FROM spans WHERE run_id=%s AND kind='llm' AND status='ok'
-            ) WHERE id=%s""",
-            (run_id, run_id),
+            "UPDATE runs SET status='waiting_approval',input_tokens=%s,output_tokens=%s,cost_usd=%s"
+            " WHERE id=%s",
+            (totals["input_tokens"], totals["output_tokens"], totals["cost_usd"], run_id),
         )
         # Waiting for a human doesn't consume the job's retry allowance.
         await conn.execute(
@@ -56,3 +65,46 @@ async def review(
             (lease.job_id,),
         )
     raise ApprovalPending
+
+
+async def cancel_waiting(conn: DbConn, run_id: str, reason: str) -> None:
+    totals = await run_totals(conn, run_id)
+    cur = await conn.execute(
+        "UPDATE jobs SET status='done',finished_at=now()"
+        " WHERE run_id=%s AND status='waiting_approval'",
+        (run_id,),
+    )
+    if cur.rowcount != 1:
+        raise RuntimeError("Approval job is no longer waiting")
+    cur = await conn.execute(
+        "UPDATE runs SET status='cancelled',finished_at=now(),error_code=%s,"
+        " input_tokens=%s,output_tokens=%s,cost_usd=%s"
+        " WHERE id=%s AND status='waiting_approval'",
+        (reason, totals["input_tokens"], totals["output_tokens"], totals["cost_usd"], run_id),
+    )
+    if cur.rowcount != 1:
+        raise RuntimeError("Approval run is no longer waiting")
+    await conn.execute(
+        "UPDATE spans SET status='error',ended_at=clock_timestamp(),"
+        " duration_ms=greatest(0,extract(epoch FROM clock_timestamp()-started_at)*1000)::bigint,"
+        " attrs=attrs || %s WHERE run_id=%s AND status='running'",
+        (Jsonb({"error": reason}), run_id),
+    )
+
+
+async def expire_pending(pool: DbPool) -> int:
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "SELECT id,run_id FROM approvals WHERE decision='pending'"
+            " AND expires_at<=clock_timestamp()"
+            " ORDER BY expires_at LIMIT 100 FOR UPDATE SKIP LOCKED"
+        )
+        rows = await cur.fetchall()
+        for row in rows:
+            await conn.execute(
+                "UPDATE approvals SET decision='expired',decided_by='system',decided_at=now()"
+                " WHERE id=%s",
+                (row["id"],),
+            )
+            await cancel_waiting(conn, row["run_id"], "approval_expired")
+        return len(rows)

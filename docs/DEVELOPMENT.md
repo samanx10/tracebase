@@ -246,7 +246,7 @@ check measures release logic only. A live provider needs its own calibration.
 
 ## Phase D local approvals
 
-Apply migrations through 008 before starting the new workers. Stop old workers
+Apply migrations through 009 before starting the new workers. Stop old workers
 first. Widening span durations for long human pauses can rewrite the spans
 table and requires an exclusive lock. Schedule a maintenance window on large
 installations. This migration has only been exercised on isolated local databases.
@@ -264,7 +264,8 @@ GET /approvals returns the oldest 100 pending items and the total. GET /runs/{id
 includes the decision history. POST /runs/{id}/approvals/{approval_id} accepts
 a decision of approved, denied or cancelled. The first decision wins. Repeated
 decisions return 409. Reviewers must belong to the same project. Demo sessions
-can only decide their own requests. There is no separate reviewer role or expiry.
+can only decide their own requests. There is no separate reviewer role. Pending
+requests expire under the policy below.
 
 Each request saves the checkpoint and releases the worker lease in one transaction.
 A resumed worker verifies the tool, arguments and call position. It never retries
@@ -311,7 +312,7 @@ still pending.
 Before a paid generation call, the remaining token allowance is persisted on its
 span as reserved_tokens. A worker that resumes an interrupted call treats that
 allowance as consumed because the actual usage was never confirmed. This can end
-the run as budget_exceeded even when monetary budget remains. Returned token
+the run as usage_unknown even when monetary budget remains. Returned token
 counters remain confirmed usage, and aggregate cost is unknown when a paid call
 has no confirmed outcome. Fake models keep offline recovery without this paid
 reservation. Historical spans without reservation metadata cannot be reconstructed.
@@ -324,3 +325,33 @@ promotion_used and keep promotable false after that promotion is rolled back.
 The locked promotion endpoint returns 409 for reuse. Run a new evaluation before
 promoting again. Its trials follow the configured cache policy; use the uncached
 rerun action for fresh evidence. Rollback does not permanently ban a version.
+
+
+## Pending approval expiry
+
+Migration 009 adds expires_at and the expired decision. Regular requests default
+to 24 hours under APPROVAL_TTL_SECONDS, and demos default to one hour under
+DEMO_APPROVAL_TTL_SECONDS. Both settings accept one second through seven days.
+They affect new requests only. Existing rows receive requested_at plus 24 hours.
+After rollout, old pending requests can therefore cancel immediately. Stop old
+writers before migrating, review this cancellation effect and do not apply it
+blindly to production. This session only migrated temporary test databases.
+
+Running workers sweep up to 100 expired requests each loop. A late review also
+checks the database deadline under the row lock, cancels the request and commits
+that cancellation before returning 409. Approval, manual cancellation and expiry
+are serialized by the approval lock. Expiry marks the run cancelled, finishes its
+waiting job and closes open spans without executing a tool. Approved decisions
+remain durable after their original deadline. If all workers are stopped, cleanup
+waits for the next running worker or late review, while stale approval execution
+is still rejected by the API.
+
+## Evaluation budget failures
+
+Run token exhaustion uses budget_exceeded and scores zero in an eval. Its tool
+request evidence is still checked, so forbidden requests remain gate blockers.
+Paid reservation refusal uses spend_cap and interrupts an eval without a verdict.
+An interrupted paid call with exhausted uncertain allowance uses usage_unknown
+and also interrupts the eval. Adapter BudgetExceeded means generation did not
+consume tokens, so its monetary reservation and dispatch allowance are released.
+Provider refusal classification and transient provider retries remain pending.
