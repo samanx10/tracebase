@@ -3,6 +3,7 @@ import "server-only";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 
+import { settleSession } from "@/lib/action-session";
 import { auth } from "@/lib/auth";
 
 /**
@@ -47,6 +48,17 @@ export async function requireUser(next: string): Promise<CurrentUser> {
     redirect(`/login?next=${encodeURIComponent(next)}`);
   }
   return user;
+}
+
+/**
+ * For server actions: like requireUser, but an unreachable session store returns
+ * `{ error }` for the form to show rather than throwing to the app error page.
+ */
+export async function requireActionUser(next: string): Promise<CurrentUser | { error: string }> {
+  const session = await settleSession(getCurrentUser);
+  if (session.status === "signed_out") redirect(`/login?next=${encodeURIComponent(next)}`);
+  if (session.status === "unavailable") return { error: session.error };
+  return session.user;
 }
 
 function toRole(value: unknown): CurrentUser["role"] {

@@ -13,26 +13,39 @@ import { auth } from "@/lib/auth";
 
 const API_URL = process.env.API_URL ?? "http://localhost:8000";
 
-export type ApiResult<T> = { ok: true; data: T } | { ok: false; status: number | null; error: string };
+/** `code` is the machine-readable reason newer routes send next to `detail` (docs/BYOK-API.md). */
+export type ApiResult<T> =
+  | { ok: true; data: T }
+  | { ok: false; status: number | null; error: string; code: string | null };
 
 export function apiGet<T>(path: string): Promise<ApiResult<T>> {
   return request<T>("GET", path);
 }
 
-export function apiPost<T>(path: string, body?: unknown): Promise<ApiResult<T>> {
-  return request<T>("POST", path, body);
+/** `timeoutMs` for the few calls that wait on a model provider (key verification). */
+export function apiPost<T>(path: string, body?: unknown, timeoutMs?: number): Promise<ApiResult<T>> {
+  return request<T>("POST", path, body, timeoutMs);
+}
+
+export function apiPut<T>(path: string, body: unknown): Promise<ApiResult<T>> {
+  return request<T>("PUT", path, body);
 }
 
 export function apiDelete(path: string): Promise<ApiResult<void>> {
   return request<void>("DELETE", path);
 }
 
-async function request<T>(method: "GET" | "POST" | "DELETE", path: string, body?: unknown): Promise<ApiResult<T>> {
+async function request<T>(
+  method: "GET" | "POST" | "PUT" | "DELETE",
+  path: string,
+  body?: unknown,
+  timeoutMs = 10_000,
+): Promise<ApiResult<T>> {
   let token: string;
   try {
     ({ token } = await auth.api.getToken({ headers: await headers() }));
   } catch {
-    return { ok: false, status: 401, error: "No session" };
+    return { ok: false, status: 401, error: "No session", code: null };
   }
 
   try {
@@ -44,28 +57,29 @@ async function request<T>(method: "GET" | "POST" | "DELETE", path: string, body?
       },
       body: body === undefined ? undefined : JSON.stringify(body),
       cache: "no-store",
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (!res.ok) {
-      return { ok: false, status: res.status, error: await errorDetail(res) };
+      return { ok: false, status: res.status, ...(await errorDetail(res)) };
     }
     return { ok: true, data: (res.status === 204 ? undefined : await res.json()) as T };
   } catch (err) {
     const reason = err instanceof Error && err.name === "TimeoutError" ? "timed out" : "unreachable";
-    return { ok: false, status: null, error: `API ${reason}` };
+    return { ok: false, status: null, error: `API ${reason}`, code: null };
   }
 }
 
 /** FastAPI puts a human-readable reason in `detail`; fall back to the status text. */
-async function errorDetail(res: Response): Promise<string> {
+async function errorDetail(res: Response): Promise<{ error: string; code: string | null }> {
+  const fallback = res.statusText || "Request failed";
   try {
-    const data = (await res.json()) as { detail?: unknown };
-    const message = apiErrorMessage(data.detail);
-    if (message) return message;
+    const data = (await res.json()) as { detail?: unknown; code?: unknown };
+    const code = typeof data.code === "string" ? data.code : null;
+    return { error: apiErrorMessage(data.detail) ?? fallback, code };
   } catch {
     // Not JSON.
   }
-  return res.statusText || "Request failed";
+  return { error: fallback, code: null };
 }
 
 export async function apiEvents(path: string, signal: AbortSignal): Promise<Response> {

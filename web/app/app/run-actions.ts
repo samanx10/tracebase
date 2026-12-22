@@ -5,7 +5,7 @@ import { redirect } from "next/navigation";
 
 import { apiPost } from "@/lib/api";
 import type { Agent } from "@/lib/runs";
-import { requireUser } from "@/lib/session";
+import { requireActionUser, requireUser } from "@/lib/session";
 
 export type ActionState = { error: string | null; done?: boolean };
 
@@ -20,7 +20,8 @@ export async function loadSampleAgent(): Promise<void> {
 const AGENT_ID = /^agt_[0-9a-f]{12}$/;
 
 export async function startRun(_prev: ActionState, formData: FormData): Promise<ActionState> {
-  await requireUser("/app");
+  const caller = await requireActionUser("/app");
+  if ("error" in caller) return { error: caller.error };
   const agentId = String(formData.get("agentId") ?? "");
   const ticket = String(formData.get("ticket") ?? "").trim();
   if (!AGENT_ID.test(agentId)) return { error: "Unknown agent." };
@@ -33,7 +34,8 @@ export async function startRun(_prev: ActionState, formData: FormData): Promise<
 }
 
 export async function reviewRequest(_prev: ActionState, data: FormData): Promise<ActionState> {
-  await requireUser("/app");
+  const caller = await requireActionUser("/app");
+  if ("error" in caller) return { error: caller.error };
   const run = String(data.get("run"));
   const request = String(data.get("request"));
   const decision = String(data.get("decision"));

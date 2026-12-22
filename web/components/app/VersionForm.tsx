@@ -1,7 +1,8 @@
 "use client";
 
 import { Plus } from "lucide-react";
-import { startTransition, useActionState, useState } from "react";
+import Link from "next/link";
+import { startTransition, useActionState, useId, useState } from "react";
 
 import type { ActionState } from "@/app/app/run-actions";
 import { createVersion } from "@/app/app/release-actions";
@@ -20,13 +21,36 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import {
+  DEFAULT_LEGACY_ALIASES,
+  formatModelRef,
+  MODEL_ID_HTML_PATTERN,
+  parseModelRef,
+  PROVIDER_HINT,
+  PROVIDER_LABEL,
+  type ProviderId,
+  type ProviderInfo,
+  type ProvidersResponse,
+  settingsHref,
+} from "@/lib/models";
 
 type Base = { number: number; systemPrompt: string; model: string; tools: string[]; maxSteps: number };
 
 const AVAILABLE_TOOLS = ["search_runbooks", "reset_password"];
 
 /** F7. Starts from the live version; saving creates the next immutable version. */
-export function NewVersionDialog({ agentId, base, nextNumber }: { agentId: string; base: Base; nextNumber: number }) {
+export function NewVersionDialog({
+  agentId,
+  base,
+  nextNumber,
+  providers,
+}: {
+  agentId: string;
+  base: Base;
+  nextNumber: number;
+  /** GET /models/providers for the caller; null if it couldn't be loaded. */
+  providers: ProvidersResponse | null;
+}) {
   const [open, setOpen] = useState(false);
   // Close on success from the action itself, not from an effect watching its result.
   const [state, action, pending] = useActionState(async (prev: ActionState, form: FormData) => {
@@ -72,18 +96,8 @@ export function NewVersionDialog({ agentId, base, nextNumber }: { agentId: strin
               className="max-h-[45vh] border-line-strong bg-bg/60 font-mono text-xs leading-relaxed"
             />
           </div>
-          <div className="grid gap-4 sm:grid-cols-[1fr_8rem_auto]">
-            <div className="flex flex-col gap-2">
-              <Label htmlFor="model">Model</Label>
-              <Input
-                id="model"
-                name="model"
-                required
-                pattern="^(fake|gemini)-[a-z0-9.\-]+$"
-                defaultValue={base.model}
-                className="border-line-strong bg-bg/60 font-mono"
-              />
-            </div>
+          <ModelPicker base={base.model} providers={providers} />
+          <div className="grid gap-4 sm:grid-cols-[8rem_auto]">
             <div className="flex flex-col gap-2">
               <Label htmlFor="maxSteps">Max steps</Label>
               <Input
@@ -126,5 +140,114 @@ export function NewVersionDialog({ agentId, base, nextNumber }: { agentId: strin
         </form>
       </DialogContent>
     </Dialog>
+  );
+}
+
+const FALLBACK_PROVIDERS: ProviderId[] = ["fake", "anthropic", "openai", "gemini"];
+
+/**
+ * Provider + model id, submitted as one `provider:model` field. Availability is per
+ * caller: when the chosen provider has no usable key the version can still be saved,
+ * but its runs would stop with model_key_missing, so say that here and link to Settings.
+ */
+function ModelPicker({ base, providers }: { base: string; providers: ProvidersResponse | null }) {
+  const aliases = providers?.legacy_aliases ?? DEFAULT_LEGACY_ALIASES;
+  const parsed = parseModelRef(base, aliases);
+  const list: Pick<ProviderInfo, "id" | "label">[] = providers?.providers.filter(
+    (p) => p.id !== "vertex" || p.available || parsed?.provider === "vertex",
+  ) ?? FALLBACK_PROVIDERS.map((id) => ({ id, label: PROVIDER_LABEL[id] }));
+  const [provider, setProvider] = useState<ProviderId>(parsed?.provider ?? "fake");
+  const [model, setModel] = useState(parsed?.model ?? "");
+  const info = providers?.providers.find((p) => p.id === provider) ?? null;
+  const listId = useId();
+  const statusId = useId();
+  const ref = formatModelRef(provider, model);
+
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="grid gap-4 sm:grid-cols-[13rem_minmax(0,1fr)]">
+        <div className="flex flex-col gap-2">
+          <Label htmlFor="provider">Provider</Label>
+          <select
+            id="provider"
+            value={provider}
+            onChange={(event) => {
+              const next = event.target.value as ProviderId;
+              setProvider(next);
+              const suggestions = providers?.providers.find((p) => p.id === next)?.suggested_models ?? [];
+              if (next !== parsed?.provider && suggestions.length) setModel(suggestions[0]);
+              else if (next === parsed?.provider) setModel(parsed.model);
+            }}
+            aria-describedby={statusId}
+            className="h-8 rounded-sm border border-line-strong bg-bg/60 px-2 text-sm text-fg focus-visible:outline-2 focus-visible:outline-accent"
+          >
+            {list.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.label}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="flex flex-col gap-2">
+          <Label htmlFor="modelId">Model id</Label>
+          <Input
+            id="modelId"
+            required
+            list={listId}
+            value={model}
+            onChange={(event) => setModel(event.target.value)}
+            pattern={MODEL_ID_HTML_PATTERN}
+            title="Letters, digits and . _ : / @ + -, starting with a letter or digit"
+            autoComplete="off"
+            spellCheck={false}
+            className="border-line-strong bg-bg/60 font-mono"
+          />
+          <datalist id={listId}>
+            {(info?.suggested_models ?? []).map((m) => (
+              <option key={m} value={m} />
+            ))}
+          </datalist>
+        </div>
+      </div>
+      <input type="hidden" name="model" value={ref} />
+      <div id={statusId} className="text-xs text-muted">
+        <ProviderStatus info={info} provider={provider} />
+        {parsed?.legacy && ref === formatModelRef(parsed.provider, parsed.model) ? (
+          <p className="mt-1 text-dim">
+            The current version uses the older name <code className="font-mono">{base}</code>. Saving writes{" "}
+            <code className="font-mono">{ref}</code>, the same model.
+          </p>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function ProviderStatus({ info, provider }: { info: ProviderInfo | null; provider: ProviderId }) {
+  if (!info) return <p>{PROVIDER_HINT[provider]}</p>;
+  if (info.kind === "offline") return <p>{PROVIDER_HINT.fake}</p>;
+  if (info.available) {
+    const which = info.kind === "server"
+      ? "server credentials"
+      : info.keys.personal ? "your own key" : "the workspace key";
+    return <p>Your runs will use {which}. Runs started by teammates use their own key, else the workspace key.</p>;
+  }
+  return (
+    <p role="status" className="rounded-sm border border-warn/40 p-2.5 text-warn">
+      {info.unavailable_reason ?? "No usable key for this provider."}{" "}
+      <span className="text-muted">
+        You can still save this version, but its runs will stop with{" "}
+        <code className="font-mono">{info.kind === "server" ? "model_unavailable" : "model_key_missing"}</code>
+        {info.kind === "byok" ? " until someone adds a key." : "."}
+      </span>
+      {info.kind === "byok" ? (
+        <>
+          {" "}
+          <Link href={settingsHref("keys")} className="text-accent underline-offset-4 hover:underline">
+            Open Settings
+          </Link>
+        </>
+      ) : null}
+    </p>
   );
 }

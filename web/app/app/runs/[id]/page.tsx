@@ -15,6 +15,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { apiGet } from "@/lib/api";
 import { formatCount, formatDuration, formatCost, formatTimestamp } from "@/lib/format";
+import { displayModel, keyScopeLabel, runErrorInfo, settingsHref } from "@/lib/models";
 import { CATEGORIES } from "@/lib/release";
 import { isActive, type RunDetail, type Span } from "@/lib/runs";
 import { requireUser } from "@/lib/session";
@@ -72,7 +73,11 @@ async function Run({ params, searchParams }: PageProps<"/app/runs/[id]">) {
         title={<span className="font-mono text-lg tracking-tight">{run.id}</span>}
         tone={
           <span className="text-base">
-            {run.agent_name} · v{run.version} · <span className="font-mono text-sm">{run.model}</span>
+            {run.agent_name} · v{run.version} ·{" "}
+            <span className="font-mono text-sm" title={displayModel(run.model, undefined, run.provider) === run.model ? undefined : `Stored as ${run.model}`}>
+              {displayModel(run.model, undefined, run.provider)}
+            </span>
+            {keyScopeLabel(run.key_scope, run.provider) ? <> · {keyScopeLabel(run.key_scope, run.provider)}</> : null}
           </span>
         }
         actions={<RunStatus status={run.status} />}
@@ -103,10 +108,7 @@ async function Run({ params, searchParams }: PageProps<"/app/runs/[id]">) {
             </CardHeader>
             <CardContent className="px-5">
               {run.status === "failed" ? (
-                <div className="flex flex-col gap-1.5">
-                  <code className="font-mono text-xs text-fail">{run.error_code}</code>
-                  <span className="text-sm text-muted">{run.error_message}</span>
-                </div>
+                <RunError code={run.error_code} message={run.error_message} />
               ) : run.output ? (
                 <ResultFields output={run.output} />
               ) : (
@@ -221,6 +223,23 @@ function Reviews({ run }: { run: RunDetail }) {
   );
 }
 
+function RunError({ code, message }: { code: string | null; message: string | null }) {
+  const info = runErrorInfo(code);
+  return (
+    <div className="flex flex-col gap-1.5">
+      {info ? <p className="text-sm font-medium text-fg">{info.title}</p> : null}
+      {info ? <p className="text-sm text-muted">{info.hint}</p> : null}
+      <code className="mt-1 font-mono text-xs text-fail">{code}</code>
+      <span className="text-sm wrap-anywhere text-muted">{message}</span>
+      {info?.settings ? (
+        <Link href={settingsHref(info.settings)} className="mt-1 w-fit text-sm text-accent underline-offset-4 hover:underline">
+          {info.settings === "spend" ? "Open the spend cap in Settings" : "Add or check a key in Settings"}
+        </Link>
+      ) : null}
+    </div>
+  );
+}
+
 function ResultFields({ output }: { output: Record<string, unknown> }) {
   return (
     <dl className="grid grid-cols-[6.5rem_minmax(0,1fr)] gap-x-3 gap-y-2 text-sm">
@@ -264,6 +283,13 @@ function SpanRow({ span, total }: { span: Span; total: number }) {
           {span.kind === "llm" && <span>Cost <code className="text-fg">{formatCost(span.cost_usd)}</code></span>}
           {span.input_tokens !== null && <span>{formatCount(span.input_tokens)} input tokens · {formatCount(span.output_tokens ?? 0)} output tokens</span>}
           {typeof span.attrs.approval === "string" && <span>Approval <code className="text-fg">{span.attrs.approval}</code></span>}
+          {typeof span.attrs.model_ref === "string" && <span>Model <code className="text-fg">{span.attrs.model_ref}</code></span>}
+          {typeof span.attrs.key_scope === "string" && (
+            <span>Key <code className="text-fg">{keyScopeLabel(span.attrs.key_scope) ?? span.attrs.key_scope}</code></span>
+          )}
+          {typeof span.attrs.error_code === "string" && (
+            <span>Error <code className="text-fail">{span.attrs.error_code}</code>{runErrorInfo(span.attrs.error_code) ? ` · ${runErrorInfo(span.attrs.error_code)?.title}` : ""}</span>
+          )}
           {typeof span.attrs.ttft_ms === "number" && (
             <span>First token <code className="text-fg">{formatDuration(span.attrs.ttft_ms)}</code></span>
           )}

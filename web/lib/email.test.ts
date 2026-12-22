@@ -22,6 +22,13 @@ test("production without a provider throws instead of dropping the link", async 
   await assert.rejects(sendEmail(message, { NODE_ENV: "production" }), /not configured/);
 });
 
+test("EMAIL_LOG_LINKS lets a local production build print instead of throw", async (t) => {
+  const logged: string[] = [];
+  t.mock.method(console, "info", (line: string) => logged.push(line));
+  await sendEmail(message, { NODE_ENV: "production", EMAIL_LOG_LINKS: "true" });
+  assert.match(logged.join("\n"), /https:\/\/x\.test\/v\?t=1/);
+});
+
 test("with a provider, posts to Resend with the key and the message", async () => {
   let request: { url: string; init: RequestInit } | undefined;
   const fakeFetch = (async (url: string, init: RequestInit) => {

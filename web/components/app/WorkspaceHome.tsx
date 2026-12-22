@@ -11,6 +11,7 @@ import { Card } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { apiGet } from "@/lib/api";
 import { formatCompact, formatCost, formatCount, formatRate, formatTimestamp, plural } from "@/lib/format";
+import { displayModel, parseModelRef, type ProvidersResponse } from "@/lib/models";
 import { product } from "@/lib/product";
 import type { VersionMetrics } from "@/lib/release";
 import type { Agent, PendingApproval, RunSummary } from "@/lib/runs";
@@ -23,12 +24,14 @@ type Queue = { total: number; approvals: PendingApproval[] };
 type Props = { user: CurrentUser; sampleRequested: boolean; sampleError?: boolean };
 
 export async function WorkspaceHome({ user, sampleError }: Props) {
-  const [agents, runs, metrics, queue] = await Promise.all([
+  const [agents, runs, metrics, queue, providers] = await Promise.all([
     apiGet<{ agents: Agent[] }>("/agents"),
     apiGet<{ runs: RunSummary[] }>("/runs?limit=8"),
     apiGet<{ versions: VersionMetrics[] }>("/metrics?days=30"),
     apiGet<Queue>("/approvals"),
+    apiGet<ProvidersResponse>("/models/providers"),
   ]);
+  const aliases = providers.ok ? providers.data.legacy_aliases : undefined;
 
   const header = (
     <PageHeader
@@ -80,7 +83,7 @@ export async function WorkspaceHome({ user, sampleError }: Props) {
                   {agent.live_version !== null ? <LiveStatus /> : null}
                 </div>
                 <p className="font-mono text-xs leading-relaxed text-muted">
-                  {agent.live_version === null ? "No live version" : `v${agent.live_version} · ${agent.model}`} ·{" "}
+                  {agent.live_version === null ? "No live version" : `v${agent.live_version} · ${agent.model ? displayModel(agent.model, aliases) : "unknown model"}`} ·{" "}
                   {plural(agent.run_count, "run")}
                   <br />
                   {agent.tools?.join(", ") || "No tools"}
@@ -90,7 +93,9 @@ export async function WorkspaceHome({ user, sampleError }: Props) {
                 <RunForm
                   agentId={agent.id}
                   defaultTicket={SAMPLE_TICKET}
-                  showResetExample={Boolean(agent.model?.startsWith("fake-") && agent.tools?.includes("reset_password"))}
+                  showResetExample={Boolean(
+                    agent.model && parseModelRef(agent.model, aliases)?.provider === "fake" && agent.tools?.includes("reset_password"),
+                  )}
                 />
               ) : null}
               <Link

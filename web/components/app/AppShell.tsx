@@ -1,4 +1,4 @@
-import { BookOpen, Bot, ChartColumn, LayoutDashboard } from "lucide-react";
+import { BookOpen, Bot, ChartColumn, LayoutDashboard, Settings } from "lucide-react";
 import Link from "next/link";
 import { type ReactNode, Suspense } from "react";
 
@@ -55,6 +55,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               <SidebarMenu>
                 <NavLink href="/app" exact icon={<LayoutDashboard />} label="Overview" />
                 <NavLink href="/app/metrics" icon={<ChartColumn />} label="Metrics" />
+                <NavLink href="/app/settings" icon={<Settings />} label="Settings" />
               </SidebarMenu>
             </SidebarGroupContent>
           </SidebarGroup>

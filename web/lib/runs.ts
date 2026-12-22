@@ -23,7 +23,12 @@ export type RunSummary = {
   /** Set when an eval made this run; such runs aren't traffic. */
   eval_id: string | null;
   version: number;
+  /** As stored on the version; legacy names (`fake-triage`) included. */
   model: string;
+  /** Provider that served the run; null for runs from before provider-neutral models. */
+  provider: string | null;
+  /** Which key paid: null for offline models or a run that failed before finding one. */
+  key_scope: "workspace" | "personal" | "server" | null;
   input: { ticket: string };
   output: Record<string, unknown> | null;
   error_code: string | null;

@@ -9,6 +9,7 @@ import { LiveStatus } from "@/components/app/StatusBadge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { apiGet } from "@/lib/api";
 import { formatCount, formatDuration, formatCost, formatRate } from "@/lib/format";
+import { displayModel, type ProvidersResponse } from "@/lib/models";
 import type { VersionMetrics } from "@/lib/release";
 import { requireUser } from "@/lib/session";
 import { cn } from "@/lib/utils";
@@ -31,7 +32,11 @@ async function Metrics({ searchParams }: Pick<PageProps<"/app/metrics">, "search
   const { days: raw } = await searchParams;
   const days = WINDOWS.find((w) => String(w) === raw) ?? 30;
 
-  const result = await apiGet<{ days: number; versions: VersionMetrics[] }>(`/metrics?days=${days}`);
+  const [result, providers] = await Promise.all([
+    apiGet<{ days: number; versions: VersionMetrics[] }>(`/metrics?days=${days}`),
+    apiGet<ProvidersResponse>("/models/providers"),
+  ]);
+  const aliases = providers.ok ? providers.data.legacy_aliases : undefined;
   const rows = result.ok ? result.data.versions : [];
   const runs = rows.reduce((n, r) => n + r.runs, 0);
   const finished = rows.reduce((n, r) => n + r.succeeded + r.failed, 0);
@@ -99,7 +104,7 @@ async function Metrics({ searchParams }: Pick<PageProps<"/app/metrics">, "search
                       </Link>
                       {v.is_live && <LiveStatus />}
                     </div>
-                    <p className="mt-1 font-mono text-xs text-muted">{v.model}</p>
+                    <p className="mt-1 font-mono text-xs text-muted">{displayModel(v.model, aliases)}</p>
                   </div>
                   <div className="lg:col-span-2 lg:row-start-2 xl:col-span-1 xl:col-start-2 xl:row-start-1">
                     {v.p95_ms === null || v.p50_ms === null ? (

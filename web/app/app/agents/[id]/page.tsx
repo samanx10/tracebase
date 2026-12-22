@@ -12,6 +12,7 @@ import { VersionComparison } from "@/components/app/VersionComparison";
 import { NewVersionDialog } from "@/components/app/VersionForm";
 import { Skeleton } from "@/components/ui/skeleton";
 import { apiGet } from "@/lib/api";
+import type { ProvidersResponse } from "@/lib/models";
 import type { AgentDetail, EvalCase, EvalSummary, Promotion } from "@/lib/release";
 import { requireUser } from "@/lib/session";
 
@@ -31,12 +32,14 @@ async function Agent({ params }: Pick<PageProps<"/app/agents/[id]">, "params">) 
   if (!user.workspaceId) redirect("/onboarding");
 
   const path = `/agents/${encodeURIComponent(id)}`;
-  const [agentRes, casesRes, evalsRes, historyRes] = await Promise.all([
+  const [agentRes, casesRes, evalsRes, historyRes, providersRes] = await Promise.all([
     apiGet<AgentDetail>(path),
     apiGet<{ cases: EvalCase[] }>(`${path}/cases`),
     apiGet<{ evals: EvalSummary[] }>(`${path}/evals`),
     apiGet<{ promotions: Promotion[] }>(`${path}/promotions`),
+    apiGet<ProvidersResponse>("/models/providers"),
   ]);
+  const providers = providersRes.ok ? providersRes.data : null;
   if (!agentRes.ok) {
     if (agentRes.status === 404 || agentRes.status === 422) notFound();
     return <p className="text-sm text-danger">Couldn&apos;t load this agent: {agentRes.error}.</p>;
@@ -58,6 +61,7 @@ async function Agent({ params }: Pick<PageProps<"/app/agents/[id]">, "params">) 
             <NewVersionDialog
               agentId={agent.id}
               nextNumber={nextNumber}
+              providers={providers}
               base={{
                 number: live.number,
                 systemPrompt: live.system_prompt,
@@ -78,6 +82,7 @@ async function Agent({ params }: Pick<PageProps<"/app/agents/[id]">, "params">) 
           saved={agent.versions.filter((v) => !v.is_live)}
           caseCount={agent.case_count}
           rollbackVersion={agent.rollback_version}
+          providers={providers}
         />
       ) : (
         <p className="text-sm text-warn">No live version. Comparison and evals need a live baseline.</p>

@@ -30,6 +30,10 @@ export function FinalCta() {
           The demo opens a seeded workspace with the IT triage agent. No account needed: run it, read the trace, then
           change the prompt and watch the gate decide.
         </p>
+        <p className="mt-4 max-w-[32rem] text-sm text-dim">
+          Tracebase is free because you bring your own model key: Anthropic, any OpenAI-compatible endpoint, Gemini or
+          a local model. Without a key, the offline models run the full demo.
+        </p>
         <div className="mt-9 flex flex-wrap items-center gap-x-6 gap-y-2">
           <ButtonLink href={site.links.demo}>Run the demo</ButtonLink>
           <ButtonLink href={site.links.readme} variant="quiet" external>

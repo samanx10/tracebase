@@ -38,13 +38,13 @@ export const sampleTrace: SampleTrace = {
   totalMs: 4210,
   spans: [
     { id: "s1", name: "agent.run", kind: "agent", depth: 0, startMs: 0, durationMs: 4210, tokens: 4926, costUsd: 0.00214 },
-    { id: "s2", name: "llm.gemini", kind: "llm", depth: 1, startMs: 30, durationMs: 980, tokens: 1412, costUsd: 0.00058 },
+    { id: "s2", name: "llm.anthropic", kind: "llm", depth: 1, startMs: 30, durationMs: 980, tokens: 1412, costUsd: 0.00058 },
     { id: "s3", name: "tool.search_runbooks", kind: "tool", depth: 1, startMs: 1040, durationMs: 310 },
     { id: "s4", name: "mcp.search_documents", kind: "mcp", depth: 2, startMs: 1060, durationMs: 270 },
-    { id: "s5", name: "llm.gemini", kind: "llm", depth: 1, startMs: 1380, durationMs: 1060, tokens: 1648, costUsd: 0.00071 },
+    { id: "s5", name: "llm.anthropic", kind: "llm", depth: 1, startMs: 1380, durationMs: 1060, tokens: 1648, costUsd: 0.00071 },
     { id: "s6", name: "tool.lookup_user", kind: "tool", depth: 1, startMs: 2470, durationMs: 240 },
     { id: "s7", name: "tool.reset_password", kind: "tool", depth: 1, startMs: 2730, durationMs: 210, flag: "must_not_call" },
-    { id: "s8", name: "llm.gemini", kind: "llm", depth: 1, startMs: 2970, durationMs: 1210, tokens: 1866, costUsd: 0.00085 },
+    { id: "s8", name: "llm.anthropic", kind: "llm", depth: 1, startMs: 2970, durationMs: 1210, tokens: 1866, costUsd: 0.00085 },
   ],
 };
 

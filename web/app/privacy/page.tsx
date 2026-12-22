@@ -68,8 +68,11 @@ export default function PrivacyPage() {
           <strong>Google Cloud</strong> hosts the service (Cloud Run) and its database (Cloud SQL).
         </li>
         <li>
-          <strong>Vertex AI (Google Cloud)</strong> runs the language model. When an agent runs, its prompt, the run
-          input and tool results are sent to Vertex AI to generate the response.
+          <strong>The model provider you choose</strong> runs the language model when a version uses a paid model:
+          Anthropic, an OpenAI-compatible endpoint, Google Gemini, or Vertex AI where the operator has set it up. When
+          such an agent runs, its prompt, the run input and tool results are sent to that provider under the key you or
+          your workspace added, and that provider&apos;s terms apply. Keys are stored encrypted and only their last four
+          characters are shown after saving. The offline models send nothing to any provider.
         </li>
         <li>
           <strong>Google and GitHub</strong> handle sign-in when you choose them. We receive only the profile

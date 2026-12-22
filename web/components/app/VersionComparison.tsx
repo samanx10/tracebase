@@ -1,11 +1,13 @@
 "use client";
 
 import { FlaskConical, Undo2 } from "lucide-react";
+import Link from "next/link";
 import { useState } from "react";
 
 import { rollback, startEval } from "@/app/app/release-actions";
 import { ActionButton } from "@/components/app/ActionButton";
 import { LiveStatus } from "@/components/app/StatusBadge";
+import { displayModel, type ProviderInfo, type ProvidersResponse, settingsHref, unavailableProvider } from "@/lib/models";
 import { promptChange } from "@/lib/prompt-change";
 import type { Version } from "@/lib/release";
 
@@ -15,9 +17,12 @@ type Props = {
   saved: Version[];
   caseCount: number;
   rollbackVersion: number | null;
+  /** GET /models/providers for the caller; null if it couldn't be loaded. */
+  providers?: ProvidersResponse | null;
 };
 
-export function VersionComparison({ agentId, live, saved, caseCount, rollbackVersion }: Props) {
+export function VersionComparison({ agentId, live, saved, caseCount, rollbackVersion, providers }: Props) {
+  const legacyAliases = providers?.legacy_aliases;
   const [selected, setSelected] = useState("");
   const candidate = saved.find((v) => v.id === selected) ?? saved[0];
   const versions = candidate ? [live, candidate] : [live];
@@ -60,21 +65,29 @@ export function VersionComparison({ agentId, live, saved, caseCount, rollbackVer
                   />
                 )
               ) : caseCount > 0 ? (
-                <ActionButton
-                  action={startEval}
-                  fields={{ agentId, versionId: v.id }}
-                  label="Eval against live"
-                  pendingLabel="Starting…"
-                  variant="primary"
-                  icon={<FlaskConical />}
-                />
+                <div className="flex flex-col items-end gap-1.5">
+                  <ActionButton
+                    action={startEval}
+                    fields={{ agentId, versionId: v.id }}
+                    label="Eval against live"
+                    pendingLabel="Starting…"
+                    variant="primary"
+                    icon={<FlaskConical />}
+                  />
+                  <MissingKeyHint info={unavailableProvider(v.model, providers)} />
+                </div>
               ) : (
                 <span className="text-xs text-muted">Save a case to run an eval.</span>
               )}
             </div>
             <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-13 text-muted">
               <dt>Model</dt>
-              <dd className={v.model !== live.model ? "font-mono text-accent" : "font-mono text-fg"}>{v.model}</dd>
+              <dd
+                className={displayModel(v.model, legacyAliases) !== displayModel(live.model, legacyAliases) ? "font-mono text-accent" : "font-mono text-fg"}
+                title={displayModel(v.model, legacyAliases) === v.model ? undefined : `Stored as ${v.model}`}
+              >
+                {displayModel(v.model, legacyAliases)}
+              </dd>
               <dt>Max steps</dt>
               <dd className={v.max_steps !== live.max_steps ? "font-mono text-accent" : "font-mono text-fg"}>{v.max_steps}</dd>
               <dt>Hash</dt>
@@ -134,5 +147,22 @@ export function VersionComparison({ agentId, live, saved, caseCount, rollbackVer
         {!candidate && <p className="mt-3 text-13 text-muted">Save a new version to compare it with live.</p>}
       </div>
     </div>
+  );
+}
+
+/** Said before the eval starts: without a usable key its candidate trials would stop. */
+function MissingKeyHint({ info }: { info: ProviderInfo | null }) {
+  if (!info) return null;
+  return (
+    <p role="status" className="max-w-72 text-right text-xs text-warn">
+      {info.unavailable_reason ?? `No usable ${info.label} key.`}{" "}
+      {info.kind === "byok" ? (
+        <Link href={settingsHref("keys")} className="text-accent underline-offset-4 hover:underline">
+          Add a key in Settings
+        </Link>
+      ) : (
+        <span className="text-muted">This server can&apos;t run {info.label} models.</span>
+      )}
+    </p>
   );
 }

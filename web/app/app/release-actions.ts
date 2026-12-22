@@ -4,8 +4,9 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
 import { apiDelete, apiPost } from "@/lib/api";
+import { parseModelRef } from "@/lib/models";
 import { CATEGORIES, type Category } from "@/lib/release";
-import { requireUser } from "@/lib/session";
+import { requireActionUser } from "@/lib/session";
 
 import type { ActionState } from "./run-actions";
 
@@ -22,7 +23,8 @@ export async function saveCase(_prev: ActionState, form: FormData): Promise<Acti
   const agentId = field(form, "agentId");
   const runId = field(form, "runId");
   const category = field(form, "category") as Category;
-  await requireUser(`/app/runs/${runId}`);
+  const caller = await requireActionUser(`/app/runs/${runId}`);
+  if ("error" in caller) return { error: caller.error };
   if (!AGENT_ID.test(agentId) || !RUN_ID.test(runId)) return { error: "Unknown run." };
   if (!CATEGORIES.includes(category)) return { error: "Pick a category." };
 
@@ -49,13 +51,17 @@ export async function saveCase(_prev: ActionState, form: FormData): Promise<Acti
 /** F7: a new immutable version. It isn't live until it passes an eval and is promoted. */
 export async function createVersion(_prev: ActionState, form: FormData): Promise<ActionState> {
   const agentId = field(form, "agentId");
-  await requireUser(`/app/agents/${agentId}`);
+  const caller = await requireActionUser(`/app/agents/${agentId}`);
+  if ("error" in caller) return { error: caller.error };
   if (!AGENT_ID.test(agentId)) return { error: "Unknown agent." };
   const systemPrompt = field(form, "systemPrompt").replace(/\r\n?/g, "\n");
   const model = field(form, "model");
   const maxSteps = Number(field(form, "maxSteps"));
   const tools = form.getAll("tools").map(String);
   if (!systemPrompt) return { error: "The prompt can't be empty." };
+  if (!model.includes(":") || !parseModelRef(model)) {
+    return { error: "Pick a provider and enter a model id (letters, digits and . _ : / @ + -)." };
+  }
   if (!Number.isInteger(maxSteps) || maxSteps < 1 || maxSteps > 20) {
     return { error: "Max steps must be between 1 and 20." };
   }
@@ -75,7 +81,8 @@ export async function createVersion(_prev: ActionState, form: FormData): Promise
 export async function startEval(_prev: ActionState, form: FormData): Promise<ActionState> {
   const agentId = field(form, "agentId");
   const versionId = field(form, "versionId");
-  await requireUser(`/app/agents/${agentId}`);
+  const caller = await requireActionUser(`/app/agents/${agentId}`);
+  if ("error" in caller) return { error: caller.error };
   if (!AGENT_ID.test(agentId) || !VERSION_ID.test(versionId)) return { error: "Unknown version." };
 
   const result = await apiPost<{ id: string }>(`/agents/${agentId}/evals`, {
@@ -90,7 +97,8 @@ export async function startEval(_prev: ActionState, form: FormData): Promise<Act
 export async function promote(_prev: ActionState, form: FormData): Promise<ActionState> {
   const agentId = field(form, "agentId");
   const evalId = field(form, "evalId");
-  await requireUser(`/app/evals/${evalId}`);
+  const caller = await requireActionUser(`/app/evals/${evalId}`);
+  if ("error" in caller) return { error: caller.error };
   if (!AGENT_ID.test(agentId) || !EVAL_ID.test(evalId)) return { error: "Unknown eval." };
 
   const result = await apiPost(`/agents/${agentId}/promote`, { eval_id: evalId });
@@ -102,7 +110,8 @@ export async function promote(_prev: ActionState, form: FormData): Promise<Actio
 /** F10: undo the promotion that made the current version live. */
 export async function rollback(_prev: ActionState, form: FormData): Promise<ActionState> {
   const agentId = field(form, "agentId");
-  await requireUser(`/app/agents/${agentId}`);
+  const caller = await requireActionUser(`/app/agents/${agentId}`);
+  if ("error" in caller) return { error: caller.error };
   if (!AGENT_ID.test(agentId)) return { error: "Unknown agent." };
 
   const expected = field(form, "expected_live_version_id");
@@ -118,7 +127,8 @@ export async function rollback(_prev: ActionState, form: FormData): Promise<Acti
 export async function removeCase(_prev: ActionState, form: FormData): Promise<ActionState> {
   const agentId = field(form, "agentId");
   const caseId = field(form, "caseId");
-  await requireUser(`/app/agents/${agentId}`);
+  const caller = await requireActionUser(`/app/agents/${agentId}`);
+  if ("error" in caller) return { error: caller.error };
   if (!AGENT_ID.test(agentId) || !/^case_[0-9a-f]{12}$/.test(caseId)) return { error: "Unknown case." };
   const result = await apiDelete(`/agents/${agentId}/cases/${caseId}`);
   if (!result.ok) return { error: result.error };

@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { apiGet } from "@/lib/api";
+import { evalErrorCode, runErrorInfo, settingsHref } from "@/lib/models";
 import { type EvalCaseResult, type EvalDetail, isEvalActive, type Trial } from "@/lib/release";
 import { requireUser } from "@/lib/session";
 import { cn } from "@/lib/utils";
@@ -96,7 +97,9 @@ async function Eval({ params }: Pick<PageProps<"/app/evals/[id]">, "params">) {
 
       {ev.status === "error" ? (
         <Card className="mb-8 border-fail/30">
-          <CardContent role="alert" className="break-words text-sm text-fail">{ev.error_message}</CardContent>
+          <CardContent role="alert" className="flex flex-col gap-1.5 break-words text-sm">
+            <EvalError message={ev.error_message} />
+          </CardContent>
         </Card>
       ) : null}
 
@@ -205,7 +208,7 @@ function TrialGroup({ caseName, label, trials, ev }: { caseName: string; label: 
   for (const { trial, detail, score } of trials) {
     if (score === 1) continue;
     const reason = [
-      detail.error_code,
+      detail.error_code && (runErrorInfo(detail.error_code)?.title ?? detail.error_code),
       detail.checks?.category_match === false && `Returned ${detail.got ?? "no category"}`,
       detail.checks?.schema_valid === false && "Invalid output",
       ...(detail.missing_tools ?? []).map((name) => `Missing ${name}`),
@@ -252,6 +255,22 @@ function TrialGroup({ caseName, label, trials, ev }: { caseName: string; label: 
         </p>
       ))}
     </div>
+  );
+}
+
+function EvalError({ message }: { message: string | null }) {
+  const info = runErrorInfo(evalErrorCode(message));
+  return (
+    <>
+      {info ? <p className="font-medium text-fg">{info.title}</p> : null}
+      {info ? <p className="text-muted">{info.hint} Trials run on the key of whoever starts the eval.</p> : null}
+      <p className="text-fail">{message}</p>
+      {info?.settings ? (
+        <Link href={settingsHref(info.settings)} className="w-fit text-accent underline-offset-4 hover:underline">
+          {info.settings === "spend" ? "Open the spend cap in Settings" : "Add or check a key in Settings"}
+        </Link>
+      ) : null}
+    </>
   );
 }
 
