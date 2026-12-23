@@ -36,9 +36,11 @@ export function FinalCta() {
         </p>
         <div className="mt-9 flex flex-wrap items-center gap-x-6 gap-y-2">
           <ButtonLink href={site.links.demo}>Run the demo</ButtonLink>
-          <ButtonLink href={site.links.readme} variant="quiet" external>
-            Read the README
-          </ButtonLink>
+          {site.links.readme ? (
+            <ButtonLink href={site.links.readme} variant="quiet" external>
+              Read the README
+            </ButtonLink>
+          ) : null}
         </div>
       </div>
     </Section>

@@ -6,6 +6,12 @@ The web work (T4) builds against this document._
 All routes use the same bearer JWT as the rest of the API; the project comes from the
 token. Demo (anonymous) sessions can call every GET, and get **403** on every write.
 
+Roles (token claim `role`: `owner`, `admin`, `member`, `demo`; a token without one, or
+with the old `user`, counts as `member`): members add, verify and clear their own
+personal keys. Workspace keys (PUT, DELETE and verify with `scope=workspace`), the spend
+cap, the Conduit connection and release access need `admin` or `owner`. Every change is
+recorded in `settings_events` (`GET /settings/events`, admins only).
+
 ## Errors
 
 New routes return errors as `{"detail": "<message for people>", "code": "<machine code>"}`.
@@ -15,6 +21,8 @@ New routes return errors as `{"detail": "<message for people>", "code": "<machin
 | HTTP | code | When |
 | --- | --- | --- |
 | 403 | `demo_read_only` | Demo session tried to write |
+| 403 | `role_required` | A member tried an admin-only change (workspace key, spend cap, Conduit, release access) |
+| 403 | `promote_not_allowed` | A member promoted or rolled back while the project's "members may promote" is off |
 | 503 | `byok_disabled` | Server has no `TRACEBASE_SECRETS_KEY`: keys can't be stored |
 | 422 | `invalid_base_url` | base_url on a non-openai provider, non-http(s), embedded credentials, plain http, or a private/loopback/link-local target (unless the operator allows it) |
 | 404 | `key_not_found` | DELETE or verify of a key that doesn't exist (for that scope and caller) |
@@ -173,7 +181,7 @@ OpenAI-compatible endpoints). Show both: "≈ $0.01 + 2 calls with unknown cost"
 ### PUT /settings/spend
 
 `{"daily_spend_cap_usd": 5}` or `{"daily_spend_cap_usd": null}`. 0 < cap ≤ 100000, 2 decimals.
-200 → same shape as GET. 403 for demo.
+200 → same shape as GET. 403 `demo_read_only` for demo, `role_required` for members.
 
 Semantics to explain in the UI: the cap is checked before each paid model turn, so a turn
 can overshoot it by at most its own cost; unknown costs never count toward it; fake models
@@ -222,3 +230,33 @@ are unchanged. Messages never contain key material.
 - A candidate that only changes provider/model is gated like any other version.
 - The eval cache key includes the resolved `provider:model`, not the key or its scope:
   rotating a key reuses cached trials, switching model does not.
+
+## Release access
+
+### GET /settings/release-access
+
+Everyone in the project. `promote_denied_reason` is the copy to show beside a disabled
+Promote or Roll back button.
+
+```json
+{"members_may_promote": false, "role": "member", "can_promote": false,
+ "promote_denied_reason": "Only workspace admins can promote or roll back in this project.",
+ "can_change": false}
+```
+
+### PUT /settings/release-access
+
+`{"members_may_promote": true}`. Admin or owner. 200 → same shape as GET. Demo sessions
+always may promote and roll back in their own sandbox project.
+
+`POST /agents/{id}/promote` and `POST /agents/{id}/rollback` return 403
+`promote_not_allowed` when the caller can't (after the agent's 404 check).
+
+## Settings audit
+
+### GET /settings/events?limit=50&before=<id>
+
+Admin or owner. Newest first: `{"events": [{id, actor, actor_role, action, target,
+detail, created_at}], "next_before": <id or null>}`. Actions: `model_key.set`,
+`model_key.delete`, `spend_cap.set`, `conduit.set`, `conduit.delete`,
+`release_access.set`. Details never hold a secret (keys by scope and last four).

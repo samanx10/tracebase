@@ -206,7 +206,7 @@ def test_personal_key_wins_then_workspace_and_scope_is_recorded(client, caller, 
         assert KEY_A not in str(detail) and KEY_W not in str(detail)
 
 
-def test_no_key_ends_the_run_cleanly(client, keys):
+def test_no_key_ends_the_run_cleanly(client, keys, no_preflight):
     seen = Seen()
     use_provider(client, keys, Model(text_turn(VALID)), seen)
     result = run(client, agent(client))
@@ -415,7 +415,7 @@ def test_gate_catches_a_provider_switch_that_regresses(client, caller, keys):
     assert len(SAMPLE_CASES) == ev["case_count"]
 
 
-def test_eval_without_a_key_is_interrupted_not_failed(client, keys):
+def test_eval_without_a_key_is_interrupted_not_failed(client, keys, no_preflight):
     seen = Seen()
     use_provider(client, keys, Lenient(), seen)
     aid = client.post("/agents/sample").json()["id"]

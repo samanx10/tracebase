@@ -46,7 +46,7 @@ gcloud run deploy "$API_SERVICE" --image "$REG/api:$TAG" --region "$REGION" \
   --service-account "$API_SA@$PROJECT_ID.iam.gserviceaccount.com" \
   --add-cloudsql-instances "$CONN" \
   --set-secrets DATABASE_URL=tracebase-db-url-api:latest,TRACEBASE_SECRETS_KEY=tracebase-secrets-key:latest \
-  --set-env-vars "AUTH_JWKS_URL=$WEB_URL/api/auth/jwks,AUTH_ISSUER=$WEB_URL,CORS_ORIGINS=$WEB_URL$vertex_env" \
+  --set-env-vars "AUTH_JWKS_URL=$WEB_URL/api/auth/jwks,AUTH_ISSUER=$WEB_URL,CORS_ORIGINS=$WEB_URL,TRACEBASE_WEB_URL=$WEB_URL$vertex_env" \
   --allow-unauthenticated --no-cpu-throttling \
   --min-instances 0 --max-instances 2 --cpu 1 --memory 512Mi --concurrency 40
 
@@ -58,8 +58,12 @@ for pair in GOOGLE_CLIENT_ID:tracebase-google-client-id GOOGLE_CLIENT_SECRET:tra
   # Only wire secrets that exist; a provider without its secret just hides its button.
   gcloud secrets describe "${pair##*:}" >/dev/null 2>&1 && secret_flags+=",${pair%%:*}=${pair##*:}:latest"
 done
-env_flags="BETTER_AUTH_URL=$WEB_URL,API_URL=$API_URL"
+# AUTH_IP_HEADERS: Cloud Run appends the client address to X-Forwarded-For; the web app
+# refuses to start on a public https origin without it (per-IP sign-in limits).
+env_flags="BETTER_AUTH_URL=$WEB_URL,API_URL=$API_URL,API_PUBLIC_URL=$API_URL,AUTH_IP_HEADERS=x-forwarded-for"
 [[ -n "$EMAIL_FROM" ]] && env_flags+=",EMAIL_FROM=$EMAIL_FROM"
+[[ -n "$SITE_GITHUB_URL" ]] && env_flags+=",SITE_GITHUB_URL=$SITE_GITHUB_URL"
+[[ -n "$SITE_CONTACT" ]] && env_flags+=",SITE_CONTACT=$SITE_CONTACT"
 gcloud run deploy "$WEB_SERVICE" --image "$REG/web:$TAG" --region "$REGION" \
   --service-account "$WEB_SA@$PROJECT_ID.iam.gserviceaccount.com" \
   --add-cloudsql-instances "$CONN" \

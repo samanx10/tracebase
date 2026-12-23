@@ -1,21 +1,26 @@
-import { ArrowLeft, Check, Rocket, X } from "lucide-react";
+import { ArrowLeft, Check, FilePen, RefreshCw, Rocket, X } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { Suspense } from "react";
 
 import { promote, startEval } from "@/app/app/release-actions";
-import { ActionButton } from "@/components/app/ActionButton";
+import { ConfirmAction } from "@/components/app/ConfirmAction";
+import { EvalControls } from "@/components/app/EvalControls";
 import { FilteredList } from "@/components/app/FilteredList";
 import { PageHeader, Section, StatStrip } from "@/components/app/PageParts";
 import { RefreshWhileActive } from "@/components/app/RefreshWhileActive";
 import { EvalStatus } from "@/components/app/StatusBadge";
+import { TimeAgo } from "@/components/app/TimeAgo";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { apiGet } from "@/lib/api";
+import { describe } from "@/lib/expectations";
+import { formatCost, formatCount, plural } from "@/lib/format";
 import { evalErrorCode, runErrorInfo, settingsHref } from "@/lib/models";
 import { type EvalCaseResult, type EvalDetail, isEvalActive, type Trial } from "@/lib/release";
+import type { ReleaseAccess } from "@/lib/roles";
 import { requireUser } from "@/lib/session";
 import { cn } from "@/lib/utils";
 
@@ -34,7 +39,12 @@ async function Eval({ params }: Pick<PageProps<"/app/evals/[id]">, "params">) {
   const user = await requireUser(`/app/evals/${id}`);
   if (!user.workspaceId) redirect("/onboarding");
 
-  const result = await apiGet<EvalDetail>(`/evals/${encodeURIComponent(id)}`);
+  const [result, accessRes] = await Promise.all([
+    apiGet<EvalDetail>(`/evals/${encodeURIComponent(id)}`),
+    apiGet<ReleaseAccess>("/settings/release-access"),
+  ]);
+  // If access can't be loaded, the API still refuses: the button shows its error.
+  const promoteDenied = accessRes.ok ? accessRes.data.promote_denied_reason : null;
   if (!result.ok) {
     if (result.status === 404 || result.status === 422) notFound();
     return <p className="text-sm text-danger">Couldn&apos;t load this eval: {result.error}.</p>;
@@ -57,27 +67,54 @@ async function Eval({ params }: Pick<PageProps<"/app/evals/[id]">, "params">) {
             <Button asChild variant="ghost" size="sm" className="-ml-2 text-muted">
               <Link href={`/app/agents/${ev.agent_id}`}>
                 <ArrowLeft />
-                Agent
+                {ev.agent_name ?? "Agent"}
               </Link>
             </Button>
             <span className="font-mono text-muted">{ev.id}</span>
+            <span className="text-muted">
+              Started <TimeAgo iso={ev.created_at} />
+            </span>
           </>
         }
-        title={`v${ev.candidate_version} vs v${ev.baseline_version}`}
+        title={`${ev.agent_name ? `${ev.agent_name} · ` : ""}v${ev.candidate_version} vs v${ev.baseline_version}`}
         tone={verdictLine(ev)}
         actions={
           <>
             <EvalStatus status={ev.status} verdict={ev.verdict} />
             {ev.promotable ? (
-              <ActionButton
+              <ConfirmAction
                 action={promote}
                 fields={{ agentId: ev.agent_id, evalId: ev.id }}
                 label={`Promote v${ev.candidate_version}`}
-                pendingLabel="Promoting…"
                 icon={<Rocket />}
                 variant="primary"
                 size="md"
+                title={`Promote v${ev.candidate_version} to live?`}
+                evidence={
+                  <>
+                    <p>
+                      v{ev.candidate_version} scored {fmt(ev.candidate_score)} against v{ev.baseline_version}&apos;s{" "}
+                      {fmt(ev.baseline_score)} on {plural(ev.case_count, "case")}, {plural(ev.trials, "trial")} each,
+                      with {plural(regressed, "regressed case")}. The gate passed.
+                    </p>
+                    <p>
+                      New runs of {ev.agent_name ?? "this agent"} use v{ev.candidate_version} as soon as you confirm. You
+                      can roll back to v{ev.baseline_version} from the agent page.
+                    </p>
+                  </>
+                }
+                confirmLabel={`Promote v${ev.candidate_version}`}
+                pendingLabel="Promoting…"
+                disabledReason={promoteDenied}
               />
+            ) : null}
+            {ev.status === "done" && ev.verdict === "fail" ? (
+              <Button asChild variant="secondary" size="md">
+                <Link href={`/app/agents/${ev.agent_id}/versions/new?base=v${ev.candidate_version}`}>
+                  <FilePen />
+                  New version from v{ev.candidate_version}
+                </Link>
+              </Button>
             ) : null}
           </>
         }
@@ -94,7 +131,20 @@ async function Eval({ params }: Pick<PageProps<"/app/evals/[id]">, "params">) {
           ]}
         />
       ) : null}
+      {ev.spend ? (
+        <p className="-mt-4 mb-6 font-mono text-xs text-muted">
+          {plural(ev.spend.runs, "run")} · {formatCount(ev.spend.tokens)} tokens ·{" "}
+          {ev.spend.cost_usd === null
+            ? `cost unknown${ev.spend.unpriced ? ` (${plural(ev.spend.unpriced, "unpriced run")})` : ""}`
+            : formatCost(ev.spend.cost_usd)}
+        </p>
+      ) : null}
 
+      {ev.status !== "done" ? (
+        <div className="mb-6 flex justify-end">
+          <EvalControls evalId={ev.id} status={ev.status} cancelRequested={Boolean(ev.cancel_requested_at)} />
+        </div>
+      ) : null}
       {ev.status === "error" ? (
         <Card className="mb-8 border-fail/30">
           <CardContent role="alert" className="flex flex-col gap-1.5 break-words text-sm">
@@ -146,14 +196,32 @@ async function Eval({ params }: Pick<PageProps<"/app/evals/[id]">, "params">) {
               {trials.length > 0 && " · Open a trial to inspect its trace."}
             </p>
           </div>
-          {!isEvalActive(ev.status) && !ev.candidate_is_live && (
-            <ActionButton
+          {!isEvalActive(ev.status) && !ev.candidate_is_live && (ev.status === "error" || ev.verdict === "fail") ? (
+            <ConfirmAction
               action={startEval}
               fields={{ agentId: ev.agent_id, versionId: ev.candidate_version_id, fresh: "true" }}
               label="Rerun without cache"
+              icon={<RefreshCw />}
+              idempotent
+              title="Rerun every trial without the cache?"
+              evidence={
+                <>
+                  <p>
+                    This runs all {formatCount(total)} trials again ({plural(ev.case_count, "case")} ×{" "}
+                    {plural(ev.trials, "trial")} × 2 versions) instead of reusing matching results.
+                  </p>
+                  <p>
+                    {ev.spend && ev.spend.cost_usd !== null && ev.spend.runs
+                      ? `This eval's runs cost ${formatCost(ev.spend.cost_usd)} so far; a full rerun costs about ${formatCost((ev.spend.cost_usd / ev.spend.runs) * total)}.`
+                      : "On a paid model, every trial costs tokens."}{" "}
+                    Use it when a provider error or flaky trial may have skewed the result.
+                  </p>
+                </>
+              }
+              confirmLabel="Rerun without cache"
               pendingLabel="Starting…"
             />
-          )}
+          ) : null}
         </div>
         {ev.results.length === 0 ? (
           <p className="text-sm text-muted">No case results were recorded for this evaluation.</p>
@@ -190,11 +258,7 @@ function CaseRow({ result, ev }: { result: EvalCaseResult; ev: EvalDetail }) {
       <div className="col-span-2 min-w-0 wrap-anywhere xl:col-span-1">
         <h3 className="text-sm font-medium text-fg">{name}</h3>
         {regressed && <p className="mt-1 text-xs text-fail">Regressed against baseline</p>}
-        <p className="mt-1 text-xs text-muted">
-          Expect {expected.category}
-          {expected.must_call?.length ? ` · Require ${expected.must_call.join(", ")}` : ""}
-          {expected.must_not_call?.length ? ` · Forbid ${expected.must_not_call.join(", ")}` : ""}
-        </p>
+        <p className="mt-1 font-mono text-xs text-muted">{describe(expected).join(" · ")}</p>
       </div>
       <TrialGroup caseName={name} label={`Candidate v${ev.candidate_version}`} trials={candidate_trials} ev={ev} />
       <TrialGroup caseName={name} label={`Baseline v${ev.baseline_version}`} trials={baseline_trials} ev={ev} />
@@ -211,6 +275,10 @@ function TrialGroup({ caseName, label, trials, ev }: { caseName: string; label: 
       detail.error_code && (runErrorInfo(detail.error_code)?.title ?? detail.error_code),
       detail.checks?.category_match === false && `Returned ${detail.got ?? "no category"}`,
       detail.checks?.schema_valid === false && "Invalid output",
+      // JSON-path checks (K5) report by their own label, e.g. "$.total equals".
+      ...Object.entries(detail.checks ?? {})
+        .filter(([key, ok]) => ok === false && !["category_match", "schema_valid", "must_call", "must_not_call"].includes(key))
+        .map(([key]) => `Failed ${key}`),
       ...(detail.missing_tools ?? []).map((name) => `Missing ${name}`),
       ...(detail.forbidden_tools ?? []).map((name) => `Requested ${name}`),
     ].filter(Boolean).join(" · ") || detail.got || "Failed";

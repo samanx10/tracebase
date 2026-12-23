@@ -1,10 +1,13 @@
-import { BookOpen, Bot, ChartColumn, LayoutDashboard, Settings } from "lucide-react";
+import { BookOpen, Bot, ChartColumn, ExternalLink, LayoutDashboard, ListTree, Plus, Settings, Waypoints } from "lucide-react";
 import Link from "next/link";
 import { type ReactNode, Suspense } from "react";
 
 import { signOut } from "@/app/app/actions";
+import { switchWorkspace } from "@/app/app/members-actions";
+import { CommandPalette } from "@/components/app/CommandPalette";
+import { PageBar } from "@/components/app/PageBar";
 import { NavLink, UserMenu } from "@/components/app/SidebarNav";
-import { Kbd } from "@/components/ui/kbd";
+import { WorkspaceSwitcher } from "@/components/app/WorkspaceSwitcher";
 import { Separator } from "@/components/ui/separator";
 import {
   Sidebar,
@@ -22,10 +25,12 @@ import {
   SidebarTrigger,
 } from "@/components/ui/sidebar";
 import { LogoMark } from "@/components/ui/Logo";
-import { apiGet } from "@/lib/api";
-import type { Agent } from "@/lib/runs";
+import { Toaster } from "@/components/ui/sonner";
+import { externalHref } from "@/lib/breadcrumbs";
 import { getCurrentUser } from "@/lib/session";
+import { shellAgents, shellConduit } from "@/lib/shell-data";
 import { site } from "@/lib/site";
+import { userWorkspaces } from "@/lib/workspace";
 
 /**
  * Tracebase's /app frame (kit contract): an inset shell, thred-style. The sidebar sits
@@ -36,16 +41,18 @@ export function AppShell({ children }: { children: ReactNode }) {
   return (
     <SidebarProvider className="app">
       <Sidebar variant="inset" role="navigation" aria-label="Workspace">
-        <SidebarHeader className="px-3 pt-4">
+        <SidebarHeader className="gap-2 px-3 pt-4">
           <Link href="/app" className="flex items-center gap-2.5 rounded-md px-1 py-1">
             <LogoMark className="size-7" />
-            <span className="grid leading-tight">
-              <span className="text-sm font-medium tracking-[-0.02em] text-fg">Tracebase</span>
-              <Suspense fallback={<span className="h-4 w-24 rounded-xs bg-raised" />}>
-                <WorkspaceName />
-              </Suspense>
-            </span>
+            <span className="text-sm font-medium tracking-[-0.02em] text-fg">Tracebase</span>
           </Link>
+          <SidebarMenu>
+            <SidebarMenuItem>
+              <Suspense fallback={<SidebarMenuSkeleton />}>
+                <Workspaces />
+              </Suspense>
+            </SidebarMenuItem>
+          </SidebarMenu>
         </SidebarHeader>
 
         <SidebarContent className="px-1">
@@ -54,6 +61,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             <SidebarGroupContent>
               <SidebarMenu>
                 <NavLink href="/app" exact icon={<LayoutDashboard />} label="Overview" />
+                <NavLink href="/app/runs" icon={<ListTree />} label="Runs" />
                 <NavLink href="/app/metrics" icon={<ChartColumn />} label="Metrics" />
                 <NavLink href="/app/settings" icon={<Settings />} label="Settings" />
               </SidebarMenu>
@@ -73,18 +81,14 @@ export function AppShell({ children }: { children: ReactNode }) {
                 >
                   <AgentLinks />
                 </Suspense>
+                <NavLink href="/app/agents/new" exact icon={<Plus />} label="New agent" />
               </SidebarMenu>
             </SidebarGroupContent>
           </SidebarGroup>
 
-          <SidebarGroup className="mt-auto">
-            <SidebarGroupLabel className="text-2xs tracking-wider text-dim uppercase">Resources</SidebarGroupLabel>
-            <SidebarGroupContent>
-              <SidebarMenu>
-                <NavLink href={site.links.github} external icon={<BookOpen />} label="Source and docs" />
-              </SidebarMenu>
-            </SidebarGroupContent>
-          </SidebarGroup>
+          <Suspense fallback={null}>
+            <Resources />
+          </Suspense>
         </SidebarContent>
 
         <SidebarFooter className="p-3">
@@ -102,32 +106,89 @@ export function AppShell({ children }: { children: ReactNode }) {
         <header className="flex h-12 shrink-0 items-center gap-2 border-b border-line px-4">
           <SidebarTrigger className="-ml-1 text-muted" />
           <Separator orientation="vertical" className="mx-1 data-[orientation=vertical]:h-4" />
-          <span className="flex items-center gap-1.5 text-xs text-muted">
-            Press <Kbd>Ctrl</Kbd>
-            <Kbd>B</Kbd> to toggle the sidebar
-          </span>
+          <Suspense fallback={<div className="flex-1" />}>
+            <PageBarWithNames />
+          </Suspense>
         </header>
         <div id="main" className="mx-auto w-full max-w-6xl flex-1 px-5 py-8 md:px-10 md:py-10">
           {children}
         </div>
       </SidebarInset>
+      <Toaster />
     </SidebarProvider>
   );
 }
 
-async function WorkspaceName() {
+async function Workspaces() {
   const user = await getCurrentUser();
-  return <span className="truncate text-xs text-muted">{user?.isDemo ? "Demo workspace" : (user?.workspaceName ?? "")}</span>;
+  if (!user) return null;
+  if (user.isDemo || !user.workspaceId) {
+    return <span className="block truncate px-2 text-xs text-muted">{user.isDemo ? "Demo workspace" : "No project yet"}</span>;
+  }
+  const workspaces = await userWorkspaces(user.id);
+  const current = workspaces.find((w) => w.id === user.workspaceId) ?? {
+    id: user.workspaceId,
+    name: user.workspaceName ?? "Project",
+    role: user.workspaceRole === "demo" ? "member" : user.workspaceRole,
+  };
+  return <WorkspaceSwitcher current={current} workspaces={workspaces} switchTo={switchWorkspace} />;
+}
+
+async function PageBarWithNames() {
+  const user = await getCurrentUser();
+  const agents = user?.workspaceId ? await shellAgents() : [];
+  return (
+    <PageBar
+      names={Object.fromEntries(agents.map((a) => [a.id, a.name]))}
+      trailing={
+        user?.workspaceId ? (
+          <CommandPalette agents={agents.map(({ id, name, live_version }) => ({ id, name, live_version }))} />
+        ) : null
+      }
+    />
+  );
+}
+
+/**
+ * Links out: back to Conduit when this project is connected to one with a web address,
+ * and the source repository when it is public. Nothing at all when neither applies.
+ */
+async function Resources() {
+  const user = await getCurrentUser();
+  const conduit = user?.workspaceId && !user.isDemo ? await shellConduit() : null;
+  const conduitHref = conduit?.connected ? externalHref(conduit.web_url) : null;
+  if (!conduitHref && !site.links.github) return null;
+  return (
+    <SidebarGroup className="mt-auto">
+      <SidebarGroupLabel className="text-2xs tracking-wider text-dim uppercase">Resources</SidebarGroupLabel>
+      <SidebarGroupContent>
+        <SidebarMenu>
+          {conduitHref ? (
+            <NavLink
+              href={`${conduitHref}/app`}
+              external
+              icon={<Waypoints />}
+              label="Conduit"
+              trailing={<ExternalLink aria-hidden="true" className="ml-auto size-3 text-dim" />}
+            />
+          ) : null}
+          {site.links.github ? (
+            <NavLink href={site.links.github} external icon={<BookOpen />} label="Source and docs" />
+          ) : null}
+        </SidebarMenu>
+      </SidebarGroupContent>
+    </SidebarGroup>
+  );
 }
 
 async function AgentLinks() {
   const user = await getCurrentUser();
   if (!user?.workspaceId) return null;
-  const result = await apiGet<{ agents: Agent[] }>("/agents");
-  if (!result.ok || result.data.agents.length === 0) {
+  const agents = await shellAgents();
+  if (agents.length === 0) {
     return <SidebarMenuItem className="px-2 text-xs text-dim">No agents yet</SidebarMenuItem>;
   }
-  return result.data.agents.map((agent) => (
+  return agents.map((agent) => (
     <NavLink
       key={agent.id}
       href={`/app/agents/${agent.id}`}

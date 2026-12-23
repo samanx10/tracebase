@@ -1,7 +1,6 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { redirect } from "next/navigation";
 
 import { apiDelete, apiPost, apiPut, type ApiResult } from "@/lib/api";
 import {
@@ -13,10 +12,18 @@ import {
   type SpendResponse,
   type VerifyResult,
 } from "@/lib/models";
-import type { ConduitConnection, ConduitTestResult } from "@/lib/conduit";
+import type { ReleaseAccess } from "@/lib/roles";
 import { requireActionUser } from "@/lib/session";
 
-export type SettingsState = { error: string | null; done?: boolean; message?: string };
+export type SettingsState = {
+  error: string | null;
+  done?: boolean;
+  message?: string;
+  /** saveModelKey: the check run right after saving (null when it couldn't run). */
+  verify?: VerifyResult | null;
+  /** The key's provider and scope, when `verify` is set. */
+  saved?: { provider: string; scope: KeyScope };
+};
 
 const field = (form: FormData, name: string) => String(form.get(name) ?? "").trim();
 const isScope = (value: string): value is KeyScope => value === "workspace" || value === "personal";
@@ -45,6 +52,9 @@ export async function saveModelKey(_prev: SettingsState, form: FormData): Promis
   if (key.length < 8 || /\s/.test(key)) return { error: "Paste the whole key: at least 8 characters, no spaces." };
   if (baseUrl && provider !== "openai") return { error: "Only OpenAI-compatible keys take a base URL." };
 
+  const model = field(form, "model");
+  if (model && !MODEL_ID_PATTERN.test(model)) return { error: "That model id has characters a provider won't accept." };
+
   const result = await apiPut<KeySummary>(`/settings/model-keys/${provider}`, {
     key,
     scope,
@@ -52,7 +62,21 @@ export async function saveModelKey(_prev: SettingsState, form: FormData): Promis
   });
   if (!result.ok) return failure(result);
   refresh();
-  return { error: null, done: true, message: `Saved. Only the last four characters (${result.data.last4}) are shown from now on.` };
+  const saved = `Saved. Only the last four characters (${result.data.last4}) are shown from now on.`;
+  // Check it straight away (one tiny call billed to the key), so a typo shows now rather
+  // than when a run fails. A compatible endpoint needs a model id it actually serves.
+  if (baseUrl && !model) {
+    return { error: null, done: true, message: `${saved} Verify it with a model id this endpoint serves.`, verify: null };
+  }
+  const query = new URLSearchParams({ scope, ...(model ? { model } : {}) });
+  const check = await apiPost<VerifyResult>(`/settings/model-keys/${provider}/verify?${query}`, undefined, 40_000);
+  return {
+    error: null,
+    done: true,
+    message: saved,
+    verify: check.ok ? check.data : null,
+    saved: { provider, scope },
+  };
 }
 
 export async function clearModelKey(_prev: SettingsState, form: FormData): Promise<SettingsState> {
@@ -98,63 +122,19 @@ export async function saveSpendCap(_prev: SettingsState, form: FormData): Promis
   return { error: null, done: true, message: parsed.cap === null ? "No cap. Paid turns are not limited by Tracebase." : "Cap saved." };
 }
 
-// ---------------------------------------------------------------- Conduit
+// ---------------------------------------------------------------- release access
 
-function conduitFailure(result: Extract<ApiResult<unknown>, { ok: false }>): SettingsState {
-  if (result.code === "demo_read_only") return { error: "Demo sessions are read-only here. Sign in to connect Conduit." };
-  if (result.code === "conduit_disabled") return { error: "This server can't store Conduit credentials yet. Its operator needs to set TRACEBASE_SECRETS_KEY." };
-  if (result.code === "invalid_base_url") return { error: `${result.error} For a local Conduit, the operator sets CONDUIT_URL_ALLOW_PRIVATE=true.` };
-  return { error: result.error };
-}
-
-export async function saveConduit(_prev: SettingsState, form: FormData): Promise<SettingsState> {
+export async function saveReleaseAccess(_prev: SettingsState, form: FormData): Promise<SettingsState> {
   const caller = await requireActionUser("/app/settings");
   if ("error" in caller) return { error: caller.error };
-  const url = field(form, "url");
-  const webUrl = field(form, "web_url");
-  const clientId = field(form, "client_id");
-  const secret = field(form, "client_secret");
-  if (!/^https?:\/\/\S+$/.test(url)) return { error: "Enter the gateway URL, starting with http:// or https://." };
-  if (webUrl && !/^https?:\/\/\S+$/.test(webUrl)) return { error: "The web URL must start with http:// or https://." };
-  if (!clientId || /\s/.test(clientId)) return { error: "Enter the agent's client ID." };
-  if (secret.length < 8 || /\s/.test(secret)) return { error: "Paste the whole client secret: at least 8 characters, no spaces." };
-
-  const result = await apiPut<ConduitConnection>("/settings/conduit", {
-    url,
-    web_url: webUrl || null,
-    client_id: clientId,
-    client_secret: secret,
-  });
-  if (!result.ok) return conduitFailure(result);
+  const allowed = form.get("members_may_promote") === "on";
+  const result = await apiPut<ReleaseAccess>("/settings/release-access", { members_may_promote: allowed });
+  if (!result.ok) return failure(result);
+  // Promote and roll back buttons across the app read this.
   refresh();
-  return { error: null, done: true, message: "Saved. Test the connection to see the tools this agent is granted." };
-}
-
-export async function clearConduit(): Promise<SettingsState> {
-  const caller = await requireActionUser("/app/settings");
-  if ("error" in caller) return { error: caller.error };
-  const result = await apiDelete("/settings/conduit");
-  if (!result.ok && result.status !== 404) return conduitFailure(result);
-  refresh();
-  return { error: null, done: true };
-}
-
-export type ConduitTestState = { error: string | null; result?: ConduitTestResult };
-
-/** Creates (or finds) the IT-triage agent that uses Conduit's tools, then opens it. */
-export async function loadConduitSample(): Promise<SettingsState> {
-  const caller = await requireActionUser("/app/settings");
-  if ("error" in caller) return { error: caller.error };
-  const result = await apiPost<{ id: string }>("/agents/sample/conduit");
-  if (!result.ok) return conduitFailure(result);
-  revalidatePath("/app", "layout");
-  redirect(`/app/agents/${result.data.id}`);
-}
-
-export async function testConduit(): Promise<ConduitTestState> {
-  const caller = await requireActionUser("/app/settings");
-  if ("error" in caller) return { error: caller.error };
-  const result = await apiPost<ConduitTestResult>("/settings/conduit/test", undefined, 40_000);
-  if (!result.ok) return conduitFailure(result);
-  return { error: null, result: result.data };
+  return {
+    error: null,
+    done: true,
+    message: allowed ? "Saved. Members can now promote and roll back." : "Saved. Only admins can promote and roll back.",
+  };
 }

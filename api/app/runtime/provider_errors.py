@@ -12,6 +12,7 @@ from app.runtime.model import (
     ModelBadRequest,
     ModelError,
     ModelNotFound,
+    ModelQuotaExceeded,
     ModelRateLimited,
 )
 
@@ -35,17 +36,60 @@ def redact(text: str, *secrets: str | None) -> str:
     return _KEYLIKE.sub("[redacted]", text)
 
 
-def from_status(label: str, status: int, detail: str, *secrets: str | None) -> ModelError:
+# A 429 that means "out of credit", not "slow down" (OpenAI, Groq, OpenRouter, Gemini).
+_OUT_OF_QUOTA = re.compile(
+    r"insufficient[_ ]quota|exceeded your current quota|billing|credit balance"
+    r"|RESOURCE_EXHAUSTED.*quota",
+    re.IGNORECASE,
+)
+# Longest Retry-After honoured; anything larger is treated as this.
+MAX_RETRY_AFTER = 3600.0
+
+
+def retry_after(headers: object) -> float | None:
+    """Seconds from a Retry-After (or retry-after-ms) header, when present and sane."""
+    get = getattr(headers, "get", None)
+    if get is None:
+        return None
+    ms = get("retry-after-ms")
+    try:
+        if ms is not None:
+            return min(max(float(ms) / 1000, 0.0), MAX_RETRY_AFTER)
+        value = get("retry-after")
+        if value is not None:
+            return min(max(float(value), 0.0), MAX_RETRY_AFTER)
+    except (TypeError, ValueError):
+        # An HTTP date instead of seconds: rare from model APIs; use our own backoff.
+        return None
+    return None
+
+
+def from_status(
+    label: str,
+    status: int,
+    detail: str,
+    *secrets: str | None,
+    retry_after: float | None = None,
+) -> ModelError:
     clean = redact(" ".join(detail.split()), *secrets)[:240]
     suffix = f": {clean}" if clean else ""
+    known = {"status": status or None, "retry_after": retry_after}
     if status in (401, 403):
         return ModelAuthError(
-            f"{label} rejected the API key ({status}). Check or replace the key in Settings."
+            f"{label} rejected the API key ({status}). Check or replace the key in Settings.",
+            **known,
         )
-    if status in (402, 429):
-        return ModelRateLimited(f"{label} refused: rate limit, quota or billing ({status}){suffix}")
+    if status == 402 or (status == 429 and _OUT_OF_QUOTA.search(detail)):
+        return ModelQuotaExceeded(
+            f"{label} refused: the account is out of credit or quota ({status}){suffix}",
+            **known,
+        )
+    if status == 429:
+        return ModelRateLimited(f"{label} refused: rate limit ({status}){suffix}", **known)
     if status == 404:
-        return ModelNotFound(f"{label} doesn't serve this model for this key (404){suffix}")
+        return ModelNotFound(
+            f"{label} doesn't serve this model for this key (404){suffix}", **known
+        )
     if status in (400, 413, 422):
-        return ModelBadRequest(f"{label} rejected the request ({status}){suffix}")
-    return ModelError(f"{label} call failed ({status}){suffix}")
+        return ModelBadRequest(f"{label} rejected the request ({status}){suffix}", **known)
+    return ModelError(f"{label} call failed ({status}){suffix}", **known)

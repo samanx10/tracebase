@@ -1,6 +1,6 @@
 /** Shapes returned by the release-loop API (api/app/release.py, api/app/metrics.py). */
 
-import type { Agent } from "@/lib/runs";
+import type { Agent, OutputSchema, RunInput } from "@/lib/runs";
 
 export const CATEGORIES = ["access", "network", "hardware", "software", "security", "other"] as const;
 export type Category = (typeof CATEGORIES)[number];
@@ -15,6 +15,9 @@ export type Version = {
   system_prompt: string;
   created_at: string;
   is_live: boolean;
+  output_schema?: OutputSchema | null;
+  /** The version this one was edited from. */
+  base_version?: number | null;
 };
 
 export type AgentDetail = Agent & {
@@ -25,22 +28,49 @@ export type AgentDetail = Agent & {
   versions: Version[];
 };
 
-type Expectations = { category: Category; must_call?: string[]; must_not_call?: string[] };
+export type CheckOp = "equals" | "contains" | "one_of" | "exists";
+export type Check = { path: string; op: CheckOp; value?: unknown };
+/** Legacy triage form, or JSON-path checks (contract K5). */
+export type Expectations = {
+  category?: Category;
+  checks?: Check[];
+  must_call?: string[];
+  must_not_call?: string[];
+};
+
+export type CaseSource = "run" | "import" | "manual" | "seed";
 
 export type EvalCase = {
   id: string;
   name: string;
-  input: { ticket: string };
+  input: RunInput;
   expected: Expectations;
   source_run_id: string | null;
+  source?: CaseSource;
   created_at: string;
+  updated_at?: string | null;
+  has_recordings?: boolean;
 };
 
-export type EvalStatus = "queued" | "running" | "done" | "error";
+export type ImportRow = { row: number; ok: boolean; error?: string; name?: string; case_id?: string };
+export type ImportReport = {
+  dry_run: boolean;
+  rows: number;
+  valid: number;
+  invalid: number;
+  created: number;
+  report: ImportRow[];
+};
+
+export type EvalStatus = "queued" | "running" | "done" | "error" | "cancelled";
 
 export type EvalSummary = {
   id: string;
   agent_id: string;
+  agent_name?: string;
+  policy_matches?: boolean;
+  suite_matches?: boolean;
+  cancel_requested_at?: string | null;
   status: EvalStatus;
   verdict: "pass" | "fail" | null;
   reasons: string[];
@@ -67,7 +97,8 @@ export type ScoreDetail = {
   got: string | null;
   run_status?: string;
   error_code?: string | null;
-  checks?: Partial<Record<"category_match" | "schema_valid" | "must_call" | "must_not_call", boolean>>;
+  /** The legacy names below, or a JSON-path check's label ("$.total equals"). */
+  checks?: Partial<Record<string, boolean>>;
   missing_tools?: string[];
   forbidden_tools?: string[];
 };
@@ -94,7 +125,8 @@ export type EvalCaseResult = {
   baseline_run_id: string | null;
 };
 
-export type EvalDetail = EvalSummary & { results: EvalCaseResult[] };
+export type EvalSpend = { runs: number; cost_usd: number | null; unpriced: number; tokens: number };
+export type EvalDetail = EvalSummary & { results: EvalCaseResult[]; spend?: EvalSpend };
 
 export type Promotion = {
   id: string;
@@ -123,7 +155,27 @@ export type VersionMetrics = {
   waiting: number;
   /** null = some run's cost is unknown. */
   cost_usd: number | null;
+  /** What is known: the sum over priced runs, and how many runs had no price. */
+  cost_known_usd?: number;
+  unpriced_runs?: number;
   last_run_at: string;
+};
+
+export type DailyMetrics = { day: string; runs: number; failed: number; cost_known_usd: number; unpriced_runs: number };
+export type EvalSpendRow = {
+  eval_id: string;
+  agent_name: string;
+  created_at: string;
+  runs: number;
+  cost_known_usd: number;
+  unpriced_runs: number;
+};
+export type MetricsResponse = {
+  days: number;
+  versions: VersionMetrics[];
+  daily?: DailyMetrics[];
+  evals?: EvalSpendRow[];
+  eval_daily?: { day: string; evals: number; cost_known_usd: number; unpriced_runs: number }[];
 };
 
 export const isEvalActive = (status: EvalStatus) => status === "queued" || status === "running";

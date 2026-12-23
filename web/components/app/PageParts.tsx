@@ -36,31 +36,52 @@ export function PageHeader({
   );
 }
 
-/** A row of the page: title and blurb on the left, content on the right. */
+/**
+ * A part of the page. By default the title and blurb sit above the content, which gets
+ * the full width (tables, traces). `layout="settings"` keeps the settings-page form: title
+ * and blurb in a narrow column beside the controls, from wide screens up. `aside` goes
+ * beside the title when stacked, under the blurb in the settings layout.
+ */
 export function Section({
   title,
   description,
   aside,
   children,
   className,
+  layout = "stacked",
 }: {
   title: ReactNode;
   description?: ReactNode;
   aside?: ReactNode;
   children: ReactNode;
   className?: string;
+  layout?: "stacked" | "settings";
 }) {
+  if (layout === "settings") {
+    return (
+      <section
+        className={cn(
+          "grid gap-5 border-t border-line py-8 xl:grid-cols-[minmax(12rem,16rem)_minmax(0,1fr)] xl:gap-10",
+          className,
+        )}
+      >
+        <div className="max-w-prose">
+          <h2 className="text-sm font-medium text-fg">{title}</h2>
+          {description ? <p className="mt-1.5 text-sm text-muted">{description}</p> : null}
+          {aside ? <div className="mt-4">{aside}</div> : null}
+        </div>
+        <div className="min-w-0">{children}</div>
+      </section>
+    );
+  }
   return (
-    <section
-      className={cn(
-        "grid gap-5 border-t border-line py-8 lg:grid-cols-[15rem_minmax(0,1fr)] lg:gap-10",
-        className,
-      )}
-    >
-      <div>
-        <h2 className="text-sm font-medium text-fg">{title}</h2>
-        {description ? <p className="mt-1.5 text-sm text-muted">{description}</p> : null}
-        {aside ? <div className="mt-4">{aside}</div> : null}
+    <section className={cn("flex flex-col gap-4 border-t border-line py-8", className)}>
+      <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
+        <div className="min-w-0 max-w-prose">
+          <h2 className="text-sm font-medium text-fg">{title}</h2>
+          {description ? <p className="mt-1 text-sm text-muted">{description}</p> : null}
+        </div>
+        {aside ? <div className="shrink-0">{aside}</div> : null}
       </div>
       <div className="min-w-0">{children}</div>
     </section>

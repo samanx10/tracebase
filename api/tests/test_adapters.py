@@ -10,6 +10,7 @@ import json
 from collections.abc import Sequence
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx2
 import pytest
 from google.genai import types
 from pytest_httpserver import HTTPServer
@@ -135,7 +136,9 @@ TWO_CALLS = [
 
 
 def anthropic(httpserver: HTTPServer) -> AnthropicModelClient:
-    return AnthropicModelClient(KEY, base_url=httpserver.url_for(""), max_retries=0)
+    return AnthropicModelClient(
+        KEY, base_url=httpserver.url_for(""), max_retries=0, allow_private=True
+    )
 
 
 def test_anthropic_parallel_tool_calls_usage_and_signed_thinking_round_trip(httpserver):
@@ -253,7 +256,9 @@ def test_openai_assembles_parallel_tool_calls_and_usage(httpserver):
         ),
         content_type="text/event-stream",
     )
-    client = OpenAIModelClient(KEY, base_url=httpserver.url_for("/v1"), max_retries=0)
+    client = OpenAIModelClient(
+        KEY, base_url=httpserver.url_for("/v1"), max_retries=0, allow_private=True
+    )
     client._compatible = False  # as for api.openai.com, which has no custom base URL
     turn = generate(client, model="gpt-5-mini")
     assert [(c.id, c.name, c.args) for c in turn.tool_calls] == [
@@ -274,7 +279,9 @@ def test_openai_compatible_endpoint_round_trips_tool_results(httpserver):
         openai_stream(chunk({"content": "{}"}), chunk({}, "stop"), chunk(usage=USAGE)),
         content_type="text/event-stream",
     )
-    client = OpenAIModelClient(KEY, base_url=httpserver.url_for("/v1"), max_retries=0)
+    client = OpenAIModelClient(
+        KEY, base_url=httpserver.url_for("/v1"), max_retries=0, allow_private=True
+    )
     call = ToolCall("call_a", "search_runbooks", {"query": "vpn"})
     history = [*TICKET, AssistantMessage(None, (call,)), ToolResultMessage(call, {"ok": 1})]
     assert generate(client, messages=history).text == "{}"
@@ -293,7 +300,9 @@ def test_openai_without_usage_fails_instead_of_running_unmetered(httpserver):
         openai_stream(chunk({"content": "hi"}), chunk({}, "stop")),
         content_type="text/event-stream",
     )
-    client = OpenAIModelClient(KEY, base_url=httpserver.url_for("/v1"), max_retries=0)
+    client = OpenAIModelClient(
+        KEY, base_url=httpserver.url_for("/v1"), max_retries=0, allow_private=True
+    )
     with pytest.raises(ModelError, match="no token usage"):
         generate(client)
 
@@ -303,7 +312,9 @@ def test_openai_content_filter_is_a_refusal(httpserver):
         openai_stream(chunk({}, "content_filter"), chunk(usage=USAGE)),
         content_type="text/event-stream",
     )
-    client = OpenAIModelClient(KEY, base_url=httpserver.url_for("/v1"), max_retries=0)
+    client = OpenAIModelClient(
+        KEY, base_url=httpserver.url_for("/v1"), max_retries=0, allow_private=True
+    )
     with pytest.raises(ModelRefused):
         generate(client)
 
@@ -312,7 +323,9 @@ def test_openai_auth_error_never_echoes_the_masked_key(httpserver):
     masked = f"{KEY[:8]}***{KEY[-4:]}"
     body = {"error": {"message": f"Incorrect API key provided: {masked}.", "type": "x"}}
     httpserver.expect_request("/v1/chat/completions").respond_with_json(body, status=401)
-    client = OpenAIModelClient(KEY, base_url=httpserver.url_for("/v1"), max_retries=0)
+    client = OpenAIModelClient(
+        KEY, base_url=httpserver.url_for("/v1"), max_retries=0, allow_private=True
+    )
     with pytest.raises(ModelAuthError) as info:
         generate(client)
     assert masked not in str(info.value) and KEY[-4:] not in str(info.value)
@@ -341,7 +354,9 @@ def test_gemini_api_key_client_counts_contents_and_estimates_the_rest(monkeypatc
     sdk.aio.models.generate_content_stream = AsyncMock(return_value=stream())
     client = GeminiModelClient(api_key=KEY)
     turn = generate(client, model="gemini-3.5-flash")
-    assert made == {"api_key": KEY} and turn.text == "ok"
+    assert made["api_key"] == KEY and turn.text == "ok"
+    # AI Studio calls go through the connect-time address check (app/net.py).
+    assert isinstance(made["http_options"].httpx_async_client, httpx2.AsyncClient)
     # The Gemini API counts contents only: no system instruction or tools in the call.
     assert "config" not in sdk.aio.models.count_tokens.call_args.kwargs
     config = sdk.aio.models.generate_content_stream.call_args.kwargs["config"]

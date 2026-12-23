@@ -87,6 +87,20 @@ class ModelError(Exception):
 
     code: ClassVar[str] = "model_error"
 
+    def __init__(
+        self, message: str = "", *, status: int | None = None, retry_after: float | None = None
+    ):
+        super().__init__(message)
+        # The provider's HTTP status when it answered with one: the call was refused,
+        # so nothing was generated or billed. None for transport errors and timeouts.
+        self.status = status
+        # Seconds the provider asked us to wait (Retry-After), when it said.
+        self.retry_after = retry_after
+
+
+# Provider failures worth trying again later: rate limits, 5xx, timeouts, transport.
+RETRYABLE_CODES = frozenset({"model_rate_limited", "model_error", "model_timeout"})
+
 
 class BudgetExceeded(ModelError):
     """A model call would exceed the run or demo allowance."""
@@ -122,6 +136,13 @@ class ModelRateLimited(ModelError):
     """The provider refused for rate limit, quota or billing reasons (429/402)."""
 
     code = "model_rate_limited"
+
+
+class ModelQuotaExceeded(ModelError):
+    """The account is out of credit or quota (402, or 429 insufficient_quota). Waiting
+    won't fix it, so it is never retried."""
+
+    code = "model_quota_exceeded"
 
 
 class ModelNotFound(ModelError):

@@ -1,0 +1,114 @@
+name: Joint (Conduit + Tracebase)
+
+# Both products from source, wired together the way a person would: the joint
+# stack (deploy/joint/up.sh), a seeded Conduit agent, Conduit's sample
+# documents, and a short-lived Conduit admin key to approve held calls. Then
+# the opt-in live test (api/tests/test_conduit_live.py) runs the demo story
+# against the real gateway. Also checks that Tracebase's copies of Conduit's
+# MCP contract fixtures match Conduit's.
+#
+# Scheduled, and by hand (Actions > Joint > Run workflow) with a Conduit ref.
+# A private Conduit repository needs a read token in CONDUIT_CHECKOUT_TOKEN.
+
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+    inputs:
+      conduit_ref:
+        description: Conduit branch, tag or commit
+        default: main
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: joint-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  joint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CONDUIT_DIR: ${{ github.workspace }}/conduit
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: tracebase
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.CONDUIT_REPOSITORY || 'samanx10/conduit' }}
+          ref: ${{ inputs.conduit_ref || 'main' }}
+          path: conduit
+          token: ${{ secrets.CONDUIT_CHECKOUT_TOKEN || github.token }}
+
+      - name: Contract fixtures match Conduit's
+        run: tracebase/scripts/sync-conduit-contracts.sh --check
+
+      - name: Start both stacks
+        run: tracebase/deploy/joint/up.sh
+
+      - name: Smoke
+        run: |
+          set -euo pipefail
+          curl -fsS http://localhost:8001/healthz
+          curl -fsS http://localhost:8000/healthz
+          # The gateway's MCP endpoint answers an anonymous request with its
+          # OAuth challenge, not a 404 or a crash.
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:8001/mcp \
+            -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}')
+          test "$code" = 401
+
+      - name: Seed an agent, the sample documents and an admin key
+        working-directory: tracebase
+        run: |
+          set -euo pipefail
+          deploy/joint/up.sh docs acme
+          deploy/joint/up.sh seed acme > "$RUNNER_TEMP/agent.json"
+          deploy/joint/up.sh token acme > "$RUNNER_TEMP/admin.json"
+          python3 - "$RUNNER_TEMP" <<'PY'
+          import json, sys
+          from pathlib import Path
+
+          tmp = Path(sys.argv[1])
+          agent = json.loads((tmp / "agent.json").read_text())
+          admin = json.loads((tmp / "admin.json").read_text())
+          live = {
+              # The test runs on the runner, not in a container: localhost.
+              "url": "http://localhost:8001",
+              "web_url": "http://localhost:3001",
+              "client_id": agent["client_id"],
+              "client_secret": agent["client_secret"],
+              "agent_id": agent["agent_id"],
+              "admin_token": admin["token"],
+          }
+          (tmp / "conduit-live.json").write_text(json.dumps(live))
+          PY
+          rm -f "$RUNNER_TEMP/agent.json" "$RUNNER_TEMP/admin.json"
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.7.18"
+          python-version: "3.13"
+          enable-cache: true
+          cache-dependency-glob: tracebase/api/uv.lock
+
+      - name: Live joint test
+        working-directory: tracebase/api
+        env:
+          CONDUIT_LIVE: ${{ runner.temp }}/conduit-live.json
+        run: |
+          uv sync --locked
+          uv run pytest -q tests/test_conduit_live.py -rs
+
+      - name: Logs on failure
+        if: failure()
+        run: |
+          docker compose --project-directory conduit -f conduit/docker-compose.yml --profile full logs --tail 200 gateway web ingest
+          docker compose --project-directory tracebase -f tracebase/docker-compose.yml --profile full logs --tail 200 api web
+
+      - name: Stop both stacks
+        if: always()
+        run: tracebase/deploy/joint/down.sh -v

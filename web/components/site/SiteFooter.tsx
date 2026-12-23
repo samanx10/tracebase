@@ -8,7 +8,7 @@ import { site } from "@/lib/site";
  * logo, repository, features, docs, privacy, terms, contact, then "Built by".
  */
 export function SiteFooter({ note }: { note?: string }) {
-  const links = [
+  const all: { label: string; href: string | null; external?: boolean }[] = [
     { label: "GitHub Repository", href: site.links.github, external: true },
     { label: "Features", href: site.links.features },
     { label: "Documentation", href: site.links.docs, external: true },
@@ -16,6 +16,8 @@ export function SiteFooter({ note }: { note?: string }) {
     { label: "Terms", href: "/terms" },
     { label: "Contact", href: site.links.contact, external: true },
   ];
+  // Links the deployment hasn't configured (lib/site-links.ts) are left out.
+  const links = all.filter((link): link is { label: string; href: string; external?: boolean } => Boolean(link.href));
 
   return (
     <footer className="border-t border-line">

@@ -14,6 +14,8 @@ dependencies = [
     "openai>=3.74.1",
     "cryptography>=50.0.2",
     "httpx>=0.28",
+    "jsonschema>=4.23",
+    "google-re2>=1.1",
 ]
 
 [dependency-groups]

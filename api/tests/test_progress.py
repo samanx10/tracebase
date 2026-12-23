@@ -43,7 +43,8 @@ def test_scoped_stream_notifies_and_reconnects_to_terminal_snapshot(client, call
     url = f"/{kind}/{key}/events"
     res = client.get(url)
     assert res.headers["content-type"].startswith("text/event-stream")
-    assert res.text == frame
+    # The first frame of a stream also carries the reconnect delay.
+    assert res.text == frame.replace("\n\n", f"\nretry: {progress.RETRY_MS}\n\n")
     data = json.loads(frame.split("data: ")[1])
     assert data == (
         {"status": "succeeded", "spans": 4, "finished": 4}

@@ -34,7 +34,9 @@ class ProviderInfo:
 PROVIDERS: dict[str, ProviderInfo] = {
     p.id: p
     for p in (
-        ProviderInfo("fake", "Offline fake", "offline", False, ("triage",), None),
+        ProviderInfo(
+            "fake", "Offline fake", "offline", False, ("triage", "extract", "answer"), None
+        ),
         ProviderInfo(
             "anthropic",
             "Anthropic",

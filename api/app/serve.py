@@ -12,6 +12,8 @@ from types import FrameType
 import uvicorn
 from fastapi import FastAPI
 
+from app import logging_setup
+from app.config import get_settings
 from app.server import app
 
 
@@ -28,11 +30,15 @@ class Server(uvicorn.Server):
 
 
 def main() -> None:
+    settings = get_settings()
+    logging_setup.configure(settings.log_level, settings.log_format)
     config = uvicorn.Config(
         app,
         host=os.environ.get("HOST", "127.0.0.1"),
         port=int(os.environ.get("PORT", "8000")),
         timeout_graceful_shutdown=1,
+        # Logging is configured above (JSON or text, with request ids); keep it.
+        log_config=None,
         proxy_headers=True,
         forwarded_allow_ips=os.environ.get("FORWARDED_ALLOW_IPS", "127.0.0.1"),
     )

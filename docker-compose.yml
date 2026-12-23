@@ -69,6 +69,11 @@ services:
       # Lets a project connect to a Conduit on this machine (deploy/joint): enter
       # http://host.docker.internal:8001 as the gateway URL in Settings.
       CONDUIT_URL_ALLOW_PRIVATE: "true"
+      # Lets webhooks point at a receiver on this machine (Settings, Webhooks).
+      WEBHOOK_URL_ALLOW_PRIVATE: "true"
+      # The run link sent to Conduit with each call (_meta.trace_url), so approvers can
+      # open the run that asked.
+      TRACEBASE_WEB_URL: http://localhost:3002
       # Optional: Vertex AI as a server-side provider needs GOOGLE_CLOUD_PROJECT and ADC.
     ports:
       - "127.0.0.1:8000:8080"
@@ -91,6 +96,8 @@ services:
       BETTER_AUTH_URL: http://localhost:3002
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-local-compose-only-not-a-secret-0000000000}
       API_URL: http://api:8080
+      # Where CI reaches the API from this machine (shown in the API token snippet).
+      API_PUBLIC_URL: http://localhost:8000
       # No mail provider here: print verification/reset links to `docker compose logs web`.
       EMAIL_LOG_LINKS: "true"
     ports:

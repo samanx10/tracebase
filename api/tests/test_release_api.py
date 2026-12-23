@@ -326,12 +326,12 @@ def test_saved_case_replays_snapshot_on_both_sides_even_after_source_deletion(cl
         assert span["output"] == source["spans"][2]["output"]
 
 
-def test_unrecorded_calls_fail_without_live_fallback(client):
+def test_unrecorded_low_risk_reads_run_live_and_are_reported_not_blocking(client):
     from tests.test_runs_api import VALID, Scripted, text_turn
 
     aid = setup(client)["id"]
     use_model(client, Scripted(text_turn(VALID)))
-    source = run(client, aid)
+    source = run(client, aid)  # answered without a search: nothing recorded
     saved = client.post(
         f"/agents/{aid}/cases", json={"run_id": source["id"], "expected_category": "network"}
     ).json()
@@ -339,10 +339,12 @@ def test_unrecorded_calls_fail_without_live_fallback(client):
     ev = eval_of(client, aid, new_version(client, aid, BETTER_PROMPT)["id"])
     row = next(r for r in ev["results"] if r["case_id"] == saved["id"])
     detail = client.get("/runs/" + row["candidate_run_id"]).json()
-    assert ev["verdict"] == "fail" and not ev["promotable"]
-    assert detail["error_code"] == "replay_mismatch"
-    assert detail["spans"][-1]["status"] == "error"
-    assert row["candidate_score"] == 0
+    assert detail["status"] == "succeeded"
+    (search,) = [s for s in detail["spans"] if s["name"] == "tool.search_runbooks"]
+    assert search["attrs"]["replay"] == "live_fallback" and search["status"] == "ok"
+    assert row["candidate_detail"]["replay_fallbacks"] == ["search_runbooks"]
+    assert any(r.startswith("Ran live (no matching recording) on candidate") for r in ev["reasons"])
+    assert not any("replay mismatch" in r for r in ev["reasons"])
 
 
 def test_correct_category_alone_does_not_pass_invalid_schema():

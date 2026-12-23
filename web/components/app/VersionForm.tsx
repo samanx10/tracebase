@@ -1,27 +1,12 @@
 "use client";
 
-import { Plus } from "lucide-react";
 import Link from "next/link";
-import { startTransition, useActionState, useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 
-import type { ActionState } from "@/app/app/run-actions";
-import { createVersion } from "@/app/app/release-actions";
-import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
-} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
-import { type ToolInfo, type ToolsResponse } from "@/lib/conduit";
+import { healthProblem, type ToolInfo, type ToolsResponse } from "@/lib/conduit";
 import {
   DEFAULT_LEGACY_ALIASES,
   formatModelRef,
@@ -35,112 +20,30 @@ import {
   settingsHref,
 } from "@/lib/models";
 
-type Base = { number: number; systemPrompt: string; model: string; tools: string[]; maxSteps: number };
-
 const FALLBACK_TOOLS: ToolInfo[] = [
   { name: "reset_password", description: "", risk: "high", source: "tracebase" },
   { name: "search_runbooks", description: "", risk: "low", source: "tracebase" },
 ];
 
-/** F7. Starts from the live version; saving creates the next immutable version. */
-export function NewVersionDialog({
-  agentId,
-  base,
-  nextNumber,
-  providers,
-  tools,
-}: {
-  agentId: string;
-  base: Base;
-  nextNumber: number;
-  /** GET /models/providers for the caller; null if it couldn't be loaded. */
-  providers: ProvidersResponse | null;
-  /** GET /tools: Tracebase's own tools and the Conduit agent's grants; null if unavailable. */
-  tools: ToolsResponse | null;
-}) {
-  const [open, setOpen] = useState(false);
-  // Close on success from the action itself, not from an effect watching its result.
-  const [state, action, pending] = useActionState(async (prev: ActionState, form: FormData) => {
-    const next = await createVersion(prev, form);
-    if (next.done) setOpen(false);
-    return next;
-  }, { error: null });
-
-  return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>
-        <Button variant="primary">
-          <Plus />
-          New version
-        </Button>
-      </DialogTrigger>
-      <DialogContent className="max-h-[90dvh] overflow-y-auto border-line-strong bg-surface sm:max-w-2xl">
-        <form
-          className="flex flex-col gap-5"
-          onSubmit={(event) => {
-            event.preventDefault();
-            const data = new FormData(event.currentTarget);
-            startTransition(() => action(data));
-          }}
-        >
-          <DialogHeader>
-            <DialogTitle className="font-normal tracking-tight">New version from v{base.number}</DialogTitle>
-            <DialogDescription>
-              Versions are immutable. This one won&apos;t serve traffic until it passes an eval against the live
-              version and you promote it.
-            </DialogDescription>
-          </DialogHeader>
-          <input type="hidden" name="agentId" value={agentId} />
-          <div className="flex flex-col gap-2">
-            <Label htmlFor="systemPrompt">System prompt</Label>
-            <Textarea
-              id="systemPrompt"
-              name="systemPrompt"
-              rows={12}
-              required
-              maxLength={20000}
-              defaultValue={base.systemPrompt}
-              className="max-h-[45vh] border-line-strong bg-bg/60 font-mono text-xs leading-relaxed"
-            />
-          </div>
-          <ModelPicker base={base.model} providers={providers} />
-          <div className="grid gap-4 sm:grid-cols-[8rem_auto]">
-            <div className="flex flex-col gap-2">
-              <Label htmlFor="maxSteps">Max steps</Label>
-              <Input
-                id="maxSteps"
-                name="maxSteps"
-                type="number"
-                min={1}
-                max={20}
-                required
-                defaultValue={base.maxSteps}
-                className="border-line-strong bg-bg/60 font-mono"
-              />
-            </div>
-            <ToolPicker base={base.tools} tools={tools} />
-          </div>
-          <p role="alert" className="text-sm text-danger empty:hidden">
-            {state.error}
-          </p>
-          <DialogFooter>
-            <DialogClose asChild>
-              <Button type="button" variant="ghost">
-                Cancel
-              </Button>
-            </DialogClose>
-            <Button type="submit" variant="primary" disabled={pending}>
-              {pending ? "Saving…" : `Save as v${nextNumber}`}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
 /** Tracebase's tools, then the Conduit agent's grants. Conduit tools are frozen into the version when it's saved. */
-function ToolPicker({ base, tools }: { base: string[]; tools: ToolsResponse | null }) {
+export function ToolPicker({
+  base,
+  tools,
+  onChange,
+}: {
+  base: string[];
+  tools: ToolsResponse | null;
+  /** Called with the ticked tools whenever one changes. */
+  onChange?: (tools: string[]) => void;
+}) {
+  const [picked, setPicked] = useState(() => new Set(base));
+  const toggle = (name: string, on: boolean) => {
+    const next = new Set(picked);
+    if (on) next.add(name);
+    else next.delete(name);
+    setPicked(next);
+    onChange?.([...next].sort());
+  };
   const local = tools?.tools ?? FALLBACK_TOOLS;
   const conduit = tools?.conduit;
   const offered = new Set((conduit?.tools ?? []).map((t) => t.name));
@@ -151,7 +54,7 @@ function ToolPicker({ base, tools }: { base: string[]; tools: ToolsResponse | nu
       <fieldset className="flex flex-col gap-1">
         <legend className="mb-1.5 text-xs font-medium text-muted">Tools</legend>
         {local.map((tool) => (
-          <ToolOption key={tool.name} tool={tool} checked={base.includes(tool.name)} />
+          <ToolOption key={tool.name} tool={tool} checked={picked.has(tool.name)} onToggle={toggle} />
         ))}
         <p className="text-xs text-muted">
           <code>reset_password</code> simulates a reset for an @acme.test user. Each request pauses for review here.
@@ -160,14 +63,23 @@ function ToolPicker({ base, tools }: { base: string[]; tools: ToolsResponse | nu
       <fieldset className="flex flex-col gap-1">
         <legend className="mb-1.5 text-xs font-medium text-muted">Conduit tools</legend>
         {conduit?.tools.map((tool) => (
-          <ToolOption key={tool.name} tool={tool} checked={base.includes(tool.name)} />
+          <ToolOption key={tool.name} tool={tool} checked={picked.has(tool.name)} onToggle={toggle} />
         ))}
         {stale.map((name) => (
-          <ToolOption key={name} tool={{ name, description: "", risk: "low", source: "conduit" }} checked stale />
+          <ToolOption
+            key={name}
+            tool={{ name, description: "", risk: "low", source: "conduit" }}
+            checked={picked.has(name)}
+            onToggle={toggle}
+            stale
+          />
         ))}
         <p className="text-xs text-muted">
           {conduit?.error ? (
             <span className="text-warn">Couldn&apos;t list Conduit tools: {conduit.error.message} </span>
+          ) : conduit?.health?.state === "failing" ? (
+            // W9: the last call through this connection failed, though listing worked now.
+            <span className="text-warn">{healthProblem(conduit.health)} </span>
           ) : !conduit?.connected ? (
             <>No Conduit connection. </>
           ) : (
@@ -184,13 +96,30 @@ function ToolPicker({ base, tools }: { base: string[]; tools: ToolsResponse | nu
   );
 }
 
-function ToolOption({ tool, checked, stale }: { tool: ToolInfo; checked: boolean; stale?: boolean }) {
+function ToolOption({
+  tool,
+  checked,
+  stale,
+  onToggle,
+}: {
+  tool: ToolInfo;
+  checked: boolean;
+  stale?: boolean;
+  onToggle: (name: string, on: boolean) => void;
+}) {
   return (
     <Label className="flex min-h-9 flex-wrap items-center gap-x-2 gap-y-0.5 py-1 font-normal">
-      <Checkbox name="tools" value={tool.name} defaultChecked={checked} />
+      <Checkbox
+        name="tools"
+        value={tool.name}
+        checked={checked}
+        onCheckedChange={(value) => onToggle(tool.name, value === true)}
+      />
       <span className="font-mono">{tool.name}</span>
       {stale ? (
-        <span className="text-xs text-warn">No longer granted: saving fails until you untick it</span>
+        <span className="text-xs text-warn">
+          Not granted to this workspace&apos;s Conduit agent: saving fails until you untick it
+        </span>
       ) : tool.risk === "high" ? (
         <span className="text-xs text-warn">{tool.source === "conduit" ? "High risk · Conduit approves" : "High risk · you approve"}</span>
       ) : null}
@@ -205,7 +134,16 @@ const FALLBACK_PROVIDERS: ProviderId[] = ["fake", "anthropic", "openai", "gemini
  * caller: when the chosen provider has no usable key the version can still be saved,
  * but its runs would stop with model_key_missing, so say that here and link to Settings.
  */
-function ModelPicker({ base, providers }: { base: string; providers: ProvidersResponse | null }) {
+export function ModelPicker({
+  base,
+  providers,
+  onChange,
+}: {
+  base: string;
+  providers: ProvidersResponse | null;
+  /** Called with the `provider:model` reference whenever it changes. */
+  onChange?: (ref: string) => void;
+}) {
   const aliases = providers?.legacy_aliases ?? DEFAULT_LEGACY_ALIASES;
   const parsed = parseModelRef(base, aliases);
   const list: Pick<ProviderInfo, "id" | "label">[] = providers?.providers.filter(
@@ -217,6 +155,9 @@ function ModelPicker({ base, providers }: { base: string; providers: ProvidersRe
   const listId = useId();
   const statusId = useId();
   const ref = formatModelRef(provider, model);
+  useEffect(() => {
+    onChange?.(ref);
+  }, [onChange, ref]);
 
   return (
     <div className="flex flex-col gap-2">

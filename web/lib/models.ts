@@ -122,8 +122,8 @@ const RUN_ERRORS: Record<string, RunErrorInfo> = {
     settings: "keys",
   },
   model_rate_limited: {
-    title: "Rate limit, quota or billing limit",
-    hint: "Your provider account refused the call. Try later or check that account's limits and billing.",
+    title: "The provider kept rate-limiting",
+    hint: "The provider asked Tracebase to slow down. It waited and retried on its own, and this run used up its retries. Run it again later, or check the account's rate limits.",
     settings: null,
   },
   model_not_found: {
@@ -149,6 +149,31 @@ const RUN_ERRORS: Record<string, RunErrorInfo> = {
   model_error: {
     title: "Provider error",
     hint: "The provider failed. Its message is below.",
+    settings: null,
+  },
+  model_quota_exceeded: {
+    title: "The provider account is out of credit",
+    hint: "The provider refused for billing or quota (402, or an insufficient-quota 429). Waiting won't help: top up or raise the account's quota, then run again.",
+    settings: null,
+  },
+  cancelled: {
+    title: "Cancelled",
+    hint: "Someone stopped this run. The trace shows how far it got.",
+    settings: null,
+  },
+  run_deadline_exceeded: {
+    title: "The run took too long",
+    hint: "It ran past the server's run deadline (RUN_DEADLINE_SECONDS) and was stopped. Check the trace for the step that stalled.",
+    settings: null,
+  },
+  tool_timeout: {
+    title: "A tool call timed out",
+    hint: "A tool didn't finish within its time limit (TOOL_TIMEOUT_SECONDS). Whether it had an effect is unknown; check before running again.",
+    settings: null,
+  },
+  eval_deadline_exceeded: {
+    title: "The eval took too long",
+    hint: "It ran past the server's eval deadline. Scored trials are kept: resume the eval to finish it.",
     settings: null,
   },
   spend_cap: {

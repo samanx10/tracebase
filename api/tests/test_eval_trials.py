@@ -108,7 +108,10 @@ def test_frozen_cases_include_recordings_and_stale_suite_cannot_promote(client, 
     assert client.post(f"/agents/{aid}/promote", json={"eval_id": eid}).status_code == 409
     updated = eval_of(client, aid, candidate)
     assert updated["tolerance"] == 0.25
-    assert updated["verdict"] == "fail"
+    # The edited case has no recordings: its runbook search ran live on both sides,
+    # which the gate reports as a change, not a blocker.
+    assert updated["verdict"] == "pass"
+    assert any(r.startswith("Ran live (no matching recording)") for r in updated["reasons"])
     assert sum(t["cached"] for t in trials(updated, "candidate")) == 9
     sql(client, "DELETE FROM eval_cases WHERE id=%s", saved["id"])
     assert client.get(f"/evals/{eid}").json()["results"] == ev["results"]

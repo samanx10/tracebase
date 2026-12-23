@@ -4,12 +4,21 @@ import { redirect } from "next/navigation";
 import { type ReactNode, Suspense } from "react";
 
 import { PageHeader, Section } from "@/components/app/PageParts";
+import { Activity } from "@/components/app/settings/Activity";
+import { ApiTokens } from "@/components/app/settings/ApiTokens";
+import { Members } from "@/components/app/settings/Members";
+import { Project } from "@/components/app/settings/Project";
 import { ConduitConnection } from "@/components/app/settings/ConduitConnection";
 import { ProviderKeys } from "@/components/app/settings/ProviderKeys";
+import { ReleaseAccess } from "@/components/app/settings/ReleaseAccess";
 import { SpendCap } from "@/components/app/settings/SpendCap";
+import { Webhooks } from "@/components/app/settings/Webhooks";
 import { Tag } from "@/components/app/StatusBadge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { apiGet } from "@/lib/api";
+import type { ApiTokensResponse } from "@/lib/api-tokens";
+import { personLabel } from "@/lib/members";
+import { loadMembers } from "@/lib/members-data";
 import type { ConduitConnection as ConduitResponse } from "@/lib/conduit";
 import {
   type KeyScope,
@@ -20,8 +29,13 @@ import {
   type ProvidersResponse,
   type SpendResponse,
 } from "@/lib/models";
+import { type ReleaseAccess as ReleaseAccessResponse, ROLE_LABEL, roleAtLeast } from "@/lib/roles";
 import { requireUser } from "@/lib/session";
+import type { SettingsEventsResponse } from "@/lib/settings-events";
+import { shellAgents } from "@/lib/shell-data";
+import { site } from "@/lib/site";
 import { cn } from "@/lib/utils";
+import type { WebhooksResponse } from "@/lib/webhooks";
 
 export const metadata: Metadata = { title: "Settings", robots: { index: false } };
 
@@ -37,12 +51,29 @@ async function Settings() {
   const user = await requireUser("/app/settings");
   if (!user.workspaceId) redirect("/onboarding");
 
-  const [keysRes, providersRes, spendRes, conduitRes] = await Promise.all([
+  // Members see workspace settings but change only their own keys (the API enforces it too).
+  const admin = roleAtLeast(user.workspaceRole, "admin");
+  const [keysRes, providersRes, spendRes, conduitRes, accessRes, tokensRes, eventsRes, webhooksRes] = await Promise.all([
     apiGet<ModelKeysResponse>("/settings/model-keys"),
     apiGet<ProvidersResponse>("/models/providers"),
     apiGet<SpendResponse>("/settings/spend"),
     apiGet<ConduitResponse>("/settings/conduit"),
+    apiGet<ReleaseAccessResponse>("/settings/release-access"),
+    admin ? apiGet<ApiTokensResponse>("/settings/api-tokens") : null,
+    admin ? apiGet<SettingsEventsResponse>("/settings/events?limit=20") : null,
+    admin && !user.isDemo ? apiGet<WebhooksResponse>("/settings/webhooks") : null,
   ]);
+  const team = user.isDemo ? null : await loadMembers(user.workspaceId, admin);
+  // "Try it" after a key works opens a new version of the first agent.
+  const tryAgentId = (await shellAgents())[0]?.id ?? null;
+  // user id -> who, for "created by" and "set by" lines.
+  const people: Record<string, string> = Object.fromEntries(
+    (team?.members ?? []).map((m) => [m.userId, m.userId === user.id ? "you" : personLabel(m)]),
+  );
+  people[user.id] = "you";
+  // Where CI reaches the API; API_URL is often an internal address (compose, Cloud Run).
+  const apiPublicUrl = process.env.API_PUBLIC_URL ?? process.env.API_URL ?? "http://localhost:8000";
+  const ciGateDocs = site.links.github ? `${site.links.github}/blob/main/docs/CI-GATE.md` : null;
   const byok = keysRes.ok ? keysRes.data.byok_enabled : providersRes.ok ? providersRes.data.byok_enabled : true;
   const readOnly = user.isDemo || !byok || !keysRes.ok;
   const providers = providersRes.ok ? providersRes.data.providers : [];
@@ -62,9 +93,9 @@ async function Settings() {
     <>
       <PageHeader
         title="Settings"
-        tone="Model keys, spending and Conduit"
+        tone="People, model keys, spending and Conduit"
         description="Tracebase is free to use: paid models run on a key you bring and bill your own provider account. With no key, the offline models run everything, including runs, traces, evals and the release gate."
-        actions={user.isDemo ? <Tag>Demo · read-only</Tag> : null}
+        actions={user.isDemo ? <Tag>Demo · read-only</Tag> : <Tag>{ROLE_LABEL[user.workspaceRole]}</Tag>}
       />
 
       <div className="flex flex-col gap-3 pb-8 empty:hidden">
@@ -72,6 +103,12 @@ async function Settings() {
           <Notice title="Demo sessions can't store keys">
             Demo runs use the offline models only. Sign in with an account to add a key for this workspace or for
             yourself.
+          </Notice>
+        ) : null}
+        {!user.isDemo && !admin ? (
+          <Notice title="Some settings need an admin">
+            Workspace keys, the spend cap, the Conduit connection and release access are managed by this
+            workspace&apos;s admins. You can still add a key just for yourself.
           </Notice>
         ) : null}
         {!byok ? (
@@ -94,8 +131,44 @@ async function Settings() {
         ) : null}
       </div>
 
+      {user.isDemo ? null : (
+        <>
+          <div id="project" className="scroll-mt-16">
+            <Section layout="settings" title="Project" description="Everyone in a project shares its agents, runs, cases, evals and workspace keys.">
+              <Project
+                id={user.workspaceId}
+                name={user.workspaceName ?? ""}
+                role={user.workspaceRole}
+                memberCount={team?.members.length ?? 1}
+              />
+            </Section>
+          </div>
+
+          <div id="members" className="scroll-mt-16">
+            <Section
+              layout="settings"
+              title="Members"
+              description="Members run, build and evaluate. Admins also manage people, workspace keys, the spend cap, Conduit, API tokens and release access. The owner can do everything."
+            >
+              {team ? (
+                <Members
+                  members={team.members}
+                  invitations={team.invitations}
+                  me={{ userId: user.id, role: user.workspaceRole }}
+                />
+              ) : (
+                <p role="alert" className="text-sm text-danger">
+                  Couldn&apos;t load members. Reload the page to retry.
+                </p>
+              )}
+            </Section>
+          </div>
+        </>
+      )}
+
       <div id="keys" className="scroll-mt-16">
         <Section
+          layout="settings"
           title="Model keys"
           description="A run uses its creator's own key for the provider, else the workspace key. Evals use the key of whoever starts them. After saving, only a key's last four characters are ever shown."
         >
@@ -118,6 +191,8 @@ async function Settings() {
                 verifyModel={p.verifyModel}
                 keys={byProvider.get(p.id) ?? {}}
                 readOnly={readOnly}
+                workspaceLocked={!admin}
+                tryAgentId={tryAgentId}
               />
             ))}
             {vertex ? (
@@ -135,6 +210,7 @@ async function Settings() {
 
       <div id="conduit" className="scroll-mt-16">
         <Section
+          layout="settings"
           title="Conduit"
           description="Give versions governed tools from a Conduit gateway. Calls run as one Conduit agent for the whole workspace, and Conduit decides who may do what: high-risk calls wait there for a person to approve, never here."
         >
@@ -148,18 +224,19 @@ async function Settings() {
               on the API first.
             </Notice>
           ) : (
-            <ConduitConnection connection={conduitRes.data} readOnly={user.isDemo} />
+            <ConduitConnection connection={conduitRes.data} readOnly={user.isDemo} canManage={admin} />
           )}
         </Section>
       </div>
 
       <div id="spend" className="scroll-mt-16">
         <Section
+          layout="settings"
           title="Daily spend cap"
           description="An optional limit on what this project's paid model turns can cost per UTC day. It covers every key in the project."
         >
           {spendRes.ok ? (
-            <SpendCap spend={spendRes.data} readOnly={user.isDemo} />
+            <SpendCap spend={spendRes.data} readOnly={user.isDemo || !admin} />
           ) : (
             <p role="alert" className="text-sm text-danger">
               Couldn&apos;t load spending: {spendRes.error}. Reload the page to retry.
@@ -167,6 +244,82 @@ async function Settings() {
           )}
         </Section>
       </div>
+
+      <div id="release" className="scroll-mt-16">
+        <Section
+          layout="settings"
+          title="Release access"
+          description="Who can move an agent's live version. A promotion always needs a passing eval against live; a rollback undoes the last promotion."
+        >
+          {accessRes.ok ? (
+            <ReleaseAccess access={accessRes.data} readOnly={user.isDemo} />
+          ) : (
+            <p role="alert" className="text-sm text-danger">
+              Couldn&apos;t load release access: {accessRes.error}. Reload the page to retry.
+            </p>
+          )}
+        </Section>
+      </div>
+
+      <div id="api-tokens" className="scroll-mt-16">
+        <Section
+          layout="settings"
+          title="API tokens"
+          description="For CI and scripts: a token calls the Tracebase API as this project, limited to the scopes you pick. Each one is shown once."
+        >
+          {user.isDemo ? (
+            <p className="text-13 text-muted">Demo sessions can&apos;t create API tokens. Sign in to use your own workspace.</p>
+          ) : !tokensRes ? (
+            <p className="text-13 text-muted">Workspace admins create and revoke API tokens. Ask one if your CI needs a token.</p>
+          ) : tokensRes.ok ? (
+            <ApiTokens
+              tokens={tokensRes.data.tokens}
+              apiUrl={apiPublicUrl}
+              docsUrl={ciGateDocs}
+              people={people}
+              lockedReason={null}
+            />
+          ) : (
+            <p role="alert" className="text-sm text-danger">
+              Couldn&apos;t load API tokens: {tokensRes.error}. Reload the page to retry.
+            </p>
+          )}
+        </Section>
+      </div>
+
+      {user.isDemo ? null : (
+        <div id="webhooks" className="scroll-mt-16">
+          <Section
+            layout="settings"
+            title="Webhooks"
+            description="Send eval verdicts, approval requests and failed runs to a URL you choose, signed with a per-endpoint secret."
+          >
+            <Webhooks
+              data={webhooksRes?.ok ? webhooksRes.data : null}
+              canManage={admin}
+              loadError={webhooksRes && !webhooksRes.ok ? webhooksRes.error : null}
+            />
+          </Section>
+        </div>
+      )}
+
+      {eventsRes ? (
+        <div id="activity" className="scroll-mt-16">
+          <Section
+            layout="settings"
+            title="Activity"
+            description="Recent changes to keys, spending, Conduit, release access, API tokens and webhooks, and who made them."
+          >
+            {eventsRes.ok ? (
+              <Activity events={eventsRes.data.events} people={people} />
+            ) : (
+              <p role="alert" className="text-sm text-danger">
+                Couldn&apos;t load activity: {eventsRes.error}. Reload the page to retry.
+              </p>
+            )}
+          </Section>
+        </div>
+      ) : null}
     </>
   );
 }

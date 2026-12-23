@@ -2,9 +2,12 @@ import "server-only";
 
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
+import { cache } from "react";
 
 import { settleSession } from "@/lib/action-session";
 import { auth } from "@/lib/auth";
+import { type WorkspaceRole, workspaceRoleOf } from "@/lib/roles";
+import { resolveWorkspace } from "@/lib/workspace";
 
 /**
  * Data access layer for the session. Every protected page and server action goes
@@ -17,17 +20,25 @@ export type CurrentUser = {
   email: string | null;
   image: string | null;
   role: "user" | "demo" | "admin";
+  /** Role in the current workspace: the same value the API reads from the token. */
+  workspaceRole: WorkspaceRole;
   isDemo: boolean;
+  /** The project (organization) the user acts in, the API's `project` claim. */
   workspaceId: string | null;
   workspaceName: string | null;
 };
 
-export async function getCurrentUser(): Promise<CurrentUser | null> {
+/** Once per request, however many server components ask. */
+export const getCurrentUser = cache(async (): Promise<CurrentUser | null> => {
   const session = await auth.api.getSession({ headers: await headers() });
   if (!session) return null;
 
   const { user } = session;
-  const isDemo = Boolean(user.isAnonymous);
+  const isDemo = Boolean(user.isAnonymous) || user.role === "demo";
+  // Demo identities have a sandbox, not a project: the API isolates them by subject.
+  const workspace = isDemo
+    ? null
+    : await resolveWorkspace(user.id, session.session.activeOrganizationId, user.workspaceId);
   return {
     id: user.id,
     name: user.name,
@@ -35,11 +46,12 @@ export async function getCurrentUser(): Promise<CurrentUser | null> {
     email: isDemo ? null : user.email,
     image: user.image ?? null,
     role: toRole(user.role),
+    workspaceRole: workspaceRoleOf({ role: user.role, isAnonymous: isDemo, membershipRole: workspace?.role }),
     isDemo,
-    workspaceId: user.workspaceId ?? null,
-    workspaceName: user.workspaceName ?? null,
+    workspaceId: isDemo ? (user.workspaceId ?? null) : (workspace?.id ?? null),
+    workspaceName: isDemo ? (user.workspaceName ?? null) : (workspace?.name ?? null),
   };
-}
+});
 
 /** Redirects to /login (preserving where the user was going) when signed out. */
 export async function requireUser(next: string): Promise<CurrentUser> {

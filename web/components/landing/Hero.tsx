@@ -29,9 +29,11 @@ export function Hero() {
           </p>
           <div className="mt-8 flex animate-rise flex-wrap items-center gap-x-6 gap-y-2 sm:mt-9" style={delay(160)}>
             <ButtonLink href={site.links.demo}>Run the demo</ButtonLink>
-            <ButtonLink href={site.links.github} variant="quiet" external>
-              View on GitHub
-            </ButtonLink>
+            {site.links.github ? (
+              <ButtonLink href={site.links.github} variant="quiet" external>
+                View on GitHub
+              </ButtonLink>
+            ) : null}
           </div>
         </div>
 

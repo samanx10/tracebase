@@ -1,17 +1,21 @@
 """Opt-in: the joint demo story against a real Conduit gateway. Skipped unless
-CONDUIT_LIVE names a JSON file with the gateway's url, a seeded agent's client_id and
-client_secret (Conduit's `go run ./cmd/seed-agent`), and an acme admin token for
-approving (admin_token).
+CONDUIT_LIVE names a JSON file with the gateway's url (and optionally web_url), a
+seeded agent's client_id, client_secret and agent_id (deploy/joint/up.sh seed), and
+an acme admin API key for approving (admin_token: deploy/joint/up.sh token). The
+joint CI workflow (.github/workflows/joint.yml) writes that file.
 
 1. A ticket arrives; the agent searches through Conduit.
 2. The planted invoice drives reset_password.
 3. Conduit holds it; a person approves it in Conduit.
 4. The run resumes; Conduit's audit rows carry the run id, the spans carry audit ids.
 5. An eval replays the recorded Conduit calls and adds no audit rows.
+6. A second held run is cancelled in Tracebase; Conduit shows the call withdrawn,
+   with the run's page as its trace_url.
 """
 
 import json
 import os
+import time
 from pathlib import Path
 
 import httpx
@@ -37,7 +41,7 @@ def live(client, monkeypatch) -> dict:
     client.app.state.models.conduit = ConduitHub(SecretBox(os.urandom(32)), ConduitClient())
     body = {
         "url": creds["url"],
-        "web_url": "http://localhost:3001",
+        "web_url": creds.get("web_url", "http://localhost:3001"),
         "client_id": creds["client_id"],
         "client_secret": creds["client_secret"],
     }
@@ -45,7 +49,20 @@ def live(client, monkeypatch) -> dict:
     creds["admin"] = httpx.Client(
         base_url=creds["url"], headers={"Authorization": f"Bearer {creds['admin_token']}"}
     )
+    wait_for_sample_documents(client)
     return creds
+
+
+def wait_for_sample_documents(client, timeout: float = 180) -> None:
+    """Conduit embeds its sample documents in the background after `up.sh docs`."""
+    deadline = time.monotonic() + timeout
+    while True:
+        res = client.get("/settings/conduit/sample-check")
+        if res.status_code == 200 and res.json().get("ready"):
+            return
+        if time.monotonic() > deadline:
+            pytest.fail(f"Conduit's sample documents never became searchable: {res.text}")
+        time.sleep(3)
 
 
 def audit(live: dict, **params: str) -> list[dict]:
@@ -111,3 +128,27 @@ def test_the_joint_demo_story(client, live):
     assert ev["verdict"] == "pass", ev
     assert len(audit(live, agent_id=live["agent_id"])) == before, "an eval must not call Conduit"
     assert not sql(client, "SELECT 1 FROM approvals WHERE decision = 'pending'")
+
+
+def test_cancelling_a_held_run_withdraws_it_in_conduit(client, live):
+    aid = sample(client)
+    rid = start(client, aid, TICKET)
+    run = client.get(f"/runs/{rid}").json()
+    assert run["status"] == "waiting_approval", run
+    (apr,) = run["approvals"]
+
+    res = client.post(f"/runs/{rid}/approvals/{apr['id']}", json={"decision": "cancelled"})
+    assert res.is_success, res.text
+    (row,) = sql(client, "SELECT withdraw_state FROM approvals WHERE id = %s", apr["id"])
+    assert row["withdraw_state"] == "done", row
+
+    seen = live["admin"].get(f"/v1/approvals/{apr['call_id']}")
+    assert seen.status_code == 200, seen.text
+    body = seen.json()
+    held = body.get("approval", body)
+    assert held["status"] == "withdrawn", held
+    assert held["trace_id"] == rid
+    assert held["trace_url"].endswith(f"/app/runs/{rid}"), held
+    assert (held.get("caller") or {}).get("product") == "tracebase", held
+    story = [(r["tool"], r["decision"]) for r in audit(live, trace_id=rid)]
+    assert ("withdraw_call", "ALLOWED") in story, story

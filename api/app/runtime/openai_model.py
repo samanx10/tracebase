@@ -16,6 +16,7 @@ from typing import Any
 
 import openai
 
+from app.net import blocked_reason, safe_sdk_client
 from app.runtime.model import (
     AssistantMessage,
     Message,
@@ -23,13 +24,14 @@ from app.runtime.model import (
     ModelRefused,
     ModelTimeout,
     ModelTurn,
+    ModelUnavailable,
     ToolCall,
     ToolSpec,
     Usage,
     UserMessage,
     output_allowance,
 )
-from app.runtime.provider_errors import from_status, redact
+from app.runtime.provider_errors import from_status, redact, retry_after
 
 LABEL = "OpenAI"
 
@@ -158,11 +160,23 @@ def _detail(exc: openai.APIStatusError) -> str:
 
 
 class OpenAIModelClient:
-    def __init__(self, api_key: str, *, base_url: str | None = None, max_retries: int = 2):
+    def __init__(
+        self,
+        api_key: str,
+        *,
+        base_url: str | None = None,
+        max_retries: int = 2,
+        allow_private: bool = False,
+    ):
         self._key = api_key
         self._compatible = base_url is not None
+        # W8 (K8): every connection is checked at connect time, so a base URL whose DNS
+        # later points inside the network is refused (app/net.py).
         self._client = openai.AsyncOpenAI(
-            api_key=api_key, base_url=base_url, max_retries=max_retries
+            api_key=api_key,
+            base_url=base_url,
+            max_retries=max_retries,
+            http_client=safe_sdk_client(allow_private=allow_private),
         )
 
     async def generate(
@@ -191,10 +205,18 @@ class OpenAIModelClient:
             stream = await self._client.chat.completions.create(**kwargs)
             return await collect_stream(stream, model, started)
         except openai.APIStatusError as exc:
-            raise from_status(LABEL, exc.status_code, _detail(exc), self._key) from None
+            raise from_status(
+                LABEL,
+                exc.status_code,
+                _detail(exc),
+                self._key,
+                retry_after=retry_after(exc.response.headers),
+            ) from None
         except openai.APITimeoutError:
             raise ModelTimeout("The OpenAI endpoint didn't answer before its timeout") from None
-        except openai.APIConnectionError:
+        except openai.APIConnectionError as exc:
+            if reason := blocked_reason(exc):
+                raise ModelUnavailable(f"Refused to call the OpenAI endpoint: {reason}") from None
             raise ModelError("Could not reach the OpenAI endpoint (connection failed)") from None
         except openai.OpenAIError as exc:
             detail = redact(str(exc), self._key)[:240]

@@ -1,8 +1,8 @@
 import Link from "next/link";
 
-import { RunStatus } from "@/components/app/StatusBadge";
+import { RunStatus, Tag } from "@/components/app/StatusBadge";
 import { formatCost, formatCount, formatDuration, formatTimestamp } from "@/lib/format";
-import type { RunSummary } from "@/lib/runs";
+import { inputPreview, type RunSummary } from "@/lib/runs";
 
 export function RunsTable({ runs }: { runs: RunSummary[] }) {
   return (
@@ -15,12 +15,15 @@ export function RunsTable({ runs }: { runs: RunSummary[] }) {
           >
             <div className="flex min-w-0 flex-col gap-1 @sm:flex-row @sm:items-center @sm:justify-between @sm:gap-4">
               <span className="line-clamp-2 wrap-anywhere font-sans text-sm text-fg group-hover:text-accent">
-                {run.input.ticket.length > 120 ? `${run.input.ticket.slice(0, 120)}…` : run.input.ticket}
+                {inputPreview(run.input, 120)}
               </span>
               <RunStatus status={run.status} className="shrink-0 font-sans" />
             </div>
             <div className="flex flex-wrap justify-between gap-x-4 gap-y-1">
-              <span className="truncate">{run.agent_name} v{run.version}</span>
+              <span className="flex min-w-0 items-center gap-2">
+                <span className="truncate">{run.agent_name} v{run.version}</span>
+                {run.playground ? <Tag>Try</Tag> : null}
+              </span>
               <time dateTime={run.created_at}>{formatTimestamp(run.created_at)}</time>
             </div>
             <div className="flex flex-wrap justify-between gap-x-4 gap-y-1">

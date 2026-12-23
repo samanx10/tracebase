@@ -9,6 +9,7 @@ by the opt-in joint test (deploy/joint) instead.
 
 import json
 import os
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -36,6 +37,7 @@ TOOLS = [
     ("search_documents", True, {"query": {"type": "string"}}),
     ("reset_password", False, {"email": {"type": "string"}, "reason": {"type": "string"}}),
     ("get_call_status", True, {"call_id": {"type": "string"}}),
+    ("withdraw_call", True, {"call_id": {"type": "string"}, "reason": {"type": "string"}}),
 ]
 
 
@@ -44,11 +46,24 @@ class FakeConduit:
         self.server = server
         self.calls: list[dict[str, Any]] = []
         self.token_requests = 0
+        self.client_ids: list[str | None] = []
+        # Which client id each issued token belongs to, so calls can be attributed.
+        self.token_clients: dict[str, str | None] = {}
+        # The Conduit agent was revoked: no more tokens.
+        self.revoked = False
         self.reject_next_mcp = False
         self.hits = [{"chunk_id": "c_9", "title": "Vendor invoice INV-5512", "text": INVOICE}]
         self.refuse: dict[str, str] = {}
         self.status: dict[str, Any] = {"status": "pending", "executed": False}
         self.audit = 0
+        # HTTP statuses the next /mcp requests answer with instead of the real reply.
+        self.fail_mcp: list[int] = []
+        # Tools this fake doesn't offer (an older gateway without withdraw_call, say).
+        self.missing: set[str] = set()
+        # Conduit's own risk words (contract K3); None: only the readOnlyHint.
+        self.risk_meta: dict[str, str] | None = None
+        # Runs while a held call is being answered (a cancel arriving mid-call, say).
+        self.on_hold: Callable[[], None] | None = None
         server.expect_request("/oauth/token", method="POST").respond_with_handler(self.token)
         server.expect_request("/mcp", method="POST").respond_with_handler(self.mcp)
 
@@ -58,17 +73,23 @@ class FakeConduit:
 
     def token(self, request: Request) -> Response:
         self.token_requests += 1
-        if request.form.get("client_secret") != SECRET:
+        self.client_ids.append(request.form.get("client_id"))
+        if request.form.get("client_secret") != SECRET or self.revoked:
             return Response('{"error":"invalid_client"}', 401, content_type="application/json")
         body = {"access_token": f"tok-{self.token_requests}", "expires_in": 600}
+        self.token_clients[body["access_token"]] = request.form.get("client_id")
         return Response(json.dumps(body), content_type="application/json")
 
     def mcp(self, request: Request) -> Response:
         auth = request.headers.get("Authorization", "")
-        if not auth.startswith("Bearer tok-") or self.reject_next_mcp:
+        if not auth.startswith("Bearer tok-") or self.reject_next_mcp or self.revoked:
             self.reject_next_mcp = False
             return Response('{"detail":"Invalid agent token"}', 401)
         msg = request.get_json()
+        if self.fail_mcp:
+            if msg["method"] == "tools/call":
+                self.calls.append({**msg["params"], "failed": True})
+            return Response("busy", self.fail_mcp.pop(0))
         if msg["method"] == "tools/list":
             tools = [
                 {
@@ -76,21 +97,35 @@ class FakeConduit:
                     "description": f"{name} tool",
                     "inputSchema": {"type": "object", "properties": props},
                     "annotations": {"readOnlyHint": read_only},
+                    **(
+                        {"_meta": {"conduit/risk": self.risk_meta[name]}}
+                        if self.risk_meta and name in self.risk_meta
+                        else {}
+                    ),
                 }
                 for name, read_only, props in TOOLS
+                if name not in self.missing
             ]
             return self._reply(msg, {"tools": tools})
-        params = msg["params"]
+        params = {**msg["params"], "_client": self.token_clients.get(auth.removeprefix("Bearer "))}
         self.calls.append(params)
         self.audit += 1
         name = params["name"]
+        if name in self.missing:
+            return self._tool(msg, {"code": "DENIED", "message": "not granted"}, error=True)
         if name == "get_call_status":
+            return self._tool(msg, {"call_id": params["arguments"]["call_id"], **self.status})
+        if name == "withdraw_call":
+            if self.status.get("status") == "pending":
+                self.status = {"status": "withdrawn", "executed": False, "final": True}
             return self._tool(msg, {"call_id": params["arguments"]["call_id"], **self.status})
         if name in self.refuse:
             return self._tool(msg, {"code": self.refuse[name], "message": "no"}, error=True)
         if name == "search_documents":
             return self._tool(msg, {"hits": self.hits})
         if name == "reset_password":
+            if self.on_hold is not None:
+                self.on_hold()
             held = {
                 "code": "PENDING_APPROVAL",
                 "message": "held for human approval",
@@ -119,11 +154,30 @@ class FakeConduit:
         return Response(json.dumps(body), content_type="application/json")
 
     def sent(self, name: str) -> list[dict[str, Any]]:
-        return [c for c in self.calls if c["name"] == name]
+        return [c for c in self.calls if c["name"] == name and not c.get("failed")]
 
 
-@pytest.fixture
-def fake(client, httpserver: HTTPServer, monkeypatch) -> FakeConduit:
+@pytest.fixture(autouse=True)
+def isolated_holds(api_db):
+    """The database is shared by the session: holds an earlier test left pending must
+    not be polled (or withdrawn) by the next one."""
+    yield
+    import psycopg
+
+    with psycopg.connect(api_db, autocommit=True) as conn:
+        conn.execute(
+            "UPDATE approvals SET decision = 'expired', decided_by = 'test', decided_at = now(),"
+            " next_poll_at = NULL WHERE decision = 'pending'"
+        )
+        conn.execute(
+            "UPDATE approvals SET withdraw_state = 'failed', next_withdraw_at = NULL"
+            " WHERE withdraw_state = 'pending' OR (withdraw_state IS NULL"
+            " AND decision = 'cancelled' AND source = 'conduit')"
+        )
+
+
+@pytest.fixture(name="fake")
+def fake_conduit(client, httpserver: HTTPServer, monkeypatch) -> FakeConduit:
     monkeypatch.setattr(get_settings(), "conduit_url_allow_private", True)
     client.app.state.models.conduit = ConduitHub(SecretBox(os.urandom(32)), ConduitClient())
     conduit = FakeConduit(httpserver)
@@ -173,8 +227,9 @@ def test_connection_is_write_only_and_lists_granted_tools(client, caller, fake):
     tested = client.post("/settings/conduit/test")
     assert tested.status_code == 200, tested.text
     tools = {t["name"]: t["risk"] for t in tested.json()["tools"]}
-    # Conduit's own get_call_status is never offered to a model.
+    # Conduit's own get_call_status and withdraw_call are never offered to a model.
     assert tools == {"conduit.search_documents": "low", "conduit.reset_password": "high"}
+    assert tested.json()["health"]["state"] == "ok"
     listed = client.get("/tools").json()
     assert {t["name"] for t in listed["tools"]} == {"reset_password", "search_runbooks"}
     assert listed["conduit"]["connected"] and len(listed["conduit"]["tools"]) == 2
@@ -190,7 +245,16 @@ def test_connection_is_write_only_and_lists_granted_tools(client, caller, fake):
 
 def test_bad_credentials_and_private_urls_are_refused(client, fake, monkeypatch):
     body = {"url": fake.url, "client_id": "agent-1", "client_secret": "wrong-secret-0000"}
-    assert client.put("/settings/conduit", json=body).status_code == 200
+    # Save tests first: wrong credentials are refused, naming the field.
+    res = client.put("/settings/conduit", json=body)
+    assert res.status_code == 422, res.text
+    assert res.json()["code"] == "conduit_auth_failed" and res.json()["field"] == "client_secret"
+    assert res.json()["can_save_anyway"] is True
+    assert client.get("/settings/conduit").json()["client_id"] == "agent-1"  # unchanged
+    # ...unless saved anyway, which records the failure as the connection's health.
+    res = client.put("/settings/conduit", json={**body, "save_anyway": True})
+    assert res.status_code == 200 and res.json()["health"]["state"] == "failing"
+    assert res.json()["health"]["error"]["code"] == "conduit_auth_failed"
     res = client.post("/settings/conduit/test")
     assert res.status_code == 422 and res.json()["code"] == "conduit_auth_failed"
     assert client.get("/tools").json()["conduit"]["error"]["code"] == "conduit_auth_failed"
@@ -198,6 +262,7 @@ def test_bad_credentials_and_private_urls_are_refused(client, fake, monkeypatch)
     monkeypatch.setattr(get_settings(), "conduit_url_allow_private", False)
     res = client.put("/settings/conduit", json={**body, "client_secret": SECRET})
     assert res.status_code == 422 and res.json()["code"] == "invalid_base_url"
+    assert res.json()["field"] == "url" and "CONDUIT_URL_ALLOW_PRIVATE" in res.json()["detail"]
 
 
 def test_a_version_freezes_conduit_specs_and_needs_grants(client, fake):
@@ -214,12 +279,15 @@ def test_a_version_freezes_conduit_specs_and_needs_grants(client, fake):
     }
     res = client.post(f"/agents/{aid}/versions", json=body)
     assert res.status_code == 409 and "conduit.lookup_user" in res.json()["detail"]
+    assert res.json()["code"] == "conduit_not_granted"
+    assert res.json()["missing"] == ["conduit.lookup_user"]
+    assert res.json()["grants_url"] == "http://localhost:3001/app/grants"
     assert (
         client.post(f"/agents/{aid}/versions", json={**body, "tools": ["conduit.X"]}).status_code
         == 422
     )
 
-    assert client.delete("/settings/conduit").status_code == 204
+    assert client.delete("/settings/conduit").status_code == 200
     res = client.post(
         f"/agents/{aid}/versions", json={**body, "tools": ["conduit.search_documents"]}
     )
@@ -236,7 +304,19 @@ def test_calls_carry_the_run_id_and_record_audit_ids(client, fake):
     run = client.get(f"/runs/{rid}").json()
     assert run["status"] == "succeeded", run
     (search,) = fake.sent("search_documents")
-    assert search["_meta"] == {"trace_id": rid}
+    version = sql(
+        client,
+        "SELECT a.slug, v.number FROM runs r JOIN agents a ON a.id = r.agent_id"
+        " JOIN agent_versions v ON v.id = r.version_id WHERE r.id = %s",
+        rid,
+    )[0]
+    # What Conduit shows its approvers: the run's page, who asked, and a retry key.
+    assert search["_meta"] == {
+        "trace_id": rid,
+        "trace_url": f"http://localhost:3002/app/runs/{rid}",
+        "caller": {"product": "tracebase", "agent": version["slug"], "version": "v1"},
+        "idempotency_key": f"{rid}:1:0",
+    }
     assert search["arguments"]["query"].startswith("Accounts payable")
     (span,) = tool_spans(run)
     assert span["name"] == "tool.conduit__search_documents" and span["status"] == "ok"
@@ -244,6 +324,7 @@ def test_calls_carry_the_run_id_and_record_audit_ids(client, fake):
     assert span["attrs"]["latency_ms"] >= 0
     assert run["output"]["runbook_id"] == "c_1"
     assert run["conduit_web_url"] == "http://localhost:3001"
+    # The token fetched by the save's test is kept: no second token for the first call.
     assert fake.token_requests == 1
 
 
@@ -311,9 +392,10 @@ def hold(client, fake) -> tuple[str, str]:
         (
             {"status": "rejected", "executed": False, "reason": "phishing"},
             "rejected in Conduit",
-            "denied",
+            "rejected",
         ),
         ({"status": "expired", "executed": False}, "rejected in Conduit", "expired"),
+        ({"status": "withdrawn", "executed": False}, "rejected in Conduit", "withdrawn"),
     ],
 )
 def test_a_held_call_resumes_with_conduits_decision(client, fake, status, summary, decision):
@@ -370,13 +452,22 @@ def test_an_unreachable_conduit_expires_the_hold_after_grace(client, fake):
     assert run["status"] == "succeeded" and run["approvals"][0]["decision"] == "expired"
 
 
-def test_cancelling_in_tracebase_stops_polling(client, fake):
+def test_cancelling_in_tracebase_withdraws_the_hold_and_stops_polling(client, fake):
     _, rid = hold(client, fake)
     (apr,) = client.get(f"/runs/{rid}").json()["approvals"]
     url = f"/runs/{rid}/approvals/{apr['id']}"
     assert client.post(url, json={"decision": "cancelled"}).is_success
+    (withdrawn,) = fake.sent("withdraw_call")
+    assert withdrawn["arguments"] == {
+        "call_id": "call-1",
+        "reason": f"Tracebase run {rid} was cancelled",
+    }
+    assert withdrawn["_meta"] == {"trace_id": rid}
+    assert fake.status["status"] == "withdrawn"
     assert poll(client) == 0
-    assert client.get(f"/runs/{rid}").json()["status"] == "cancelled"
+    run = client.get(f"/runs/{rid}").json()
+    assert run["status"] == "cancelled"
+    assert run["approvals"][0]["withdraw_state"] == "done"
 
 
 def test_tracebase_expiry_leaves_conduit_holds_alone(client, fake):

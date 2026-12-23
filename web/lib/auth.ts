@@ -2,7 +2,7 @@
 // to run migrations. Pages and actions reach it only through lib/session.ts, which is guarded.
 import { betterAuth } from "better-auth";
 import { nextCookies } from "better-auth/next-js";
-import { anonymous, jwt, lastLoginMethod } from "better-auth/plugins";
+import { anonymous, jwt, lastLoginMethod, organization } from "better-auth/plugins";
 
 import {
   PASSWORD_MAX_LENGTH,
@@ -10,11 +10,18 @@ import {
   RESET_PASSWORD_EXPIRES_IN,
   VERIFY_EMAIL_EXPIRES_IN,
 } from "@/lib/auth-policy";
+import { checkedAuthSecret } from "@/lib/auth-secret";
+import { clientIpOptions } from "@/lib/client-ip";
 import { db } from "@/lib/db";
 import { actionEmail, sendEmail } from "@/lib/email";
 import { product } from "@/lib/product";
+import { workspaceRoleOf } from "@/lib/roles";
+import { resolveWorkspace } from "@/lib/workspace";
 
 const baseURL = requiredEnv("BETTER_AUTH_URL");
+
+/** Seconds an emailed project invitation stays valid. */
+const INVITATION_EXPIRES_IN = 60 * 60 * 24 * 7;
 
 /**
  * Social providers are enabled only when their credentials exist, so local dev
@@ -48,10 +55,31 @@ const socialProviders = {
 export type SocialProvider = keyof typeof socialProviders;
 export const enabledProviders = Object.keys(socialProviders) as SocialProvider[];
 
+/**
+ * The organization plugin's HTTP endpoints, all refused from the browser
+ * (disabledPaths only applies to HTTP; auth.api calls from server actions are
+ * unaffected). Exposed, they would let a member skip the checks in
+ * app/app/members-actions.ts and lib/project-ops.ts, for example creating
+ * projects outside onboarding or changing roles without the plain-language rules.
+ */
+const ORGANIZATION_PATHS = [
+  "create", "check-slug", "update", "delete", "get-organization", "get-full-organization", "set-active", "list",
+  "invite-member", "accept-invitation", "reject-invitation", "cancel-invitation", "get-invitation",
+  "list-invitations", "list-user-invitations", "remove-member", "update-member-role", "get-active-member",
+  "leave", "list-members", "get-active-member-role", "create-team", "remove-team", "update-team",
+  "list-teams", "set-active-team", "list-user-teams", "list-team-members", "add-team-member",
+  "remove-team-member", "has-permission", "create-role", "delete-role", "list-roles", "get-role", "update-role",
+].map((p) => `/organization/${p}`);
+
 export const auth = betterAuth({
   appName: product.name,
   baseURL,
-  secret: requiredEnv("BETTER_AUTH_SECRET"),
+  // Placeholders from compose, CI and the image build are refused on a public origin.
+  secret: checkedAuthSecret(process.env.BETTER_AUTH_SECRET, baseURL),
+  // GET /token would hand the API's bearer token to any script on the page.
+  // Server code mints it through auth.api.getToken (lib/api.ts), which this
+  // does not affect. The organization endpoints are server-only too (above).
+  disabledPaths: ["/token", ...ORGANIZATION_PATHS],
   database: db,
   socialProviders,
 
@@ -129,7 +157,11 @@ export const auth = betterAuth({
       // Server-owned (`input: false`): a client can never set its own role or
       // workspace, because both end up as trusted JWT claims for the API.
       role: { type: "string", required: false, defaultValue: "user", input: false },
+      // The project (organization) the user used last, where a new session starts.
+      // Membership decides access (lib/workspace.ts); this is only a preference.
+      // Before organizations it was the workspace itself: see scripts/migrate-workspaces.ts.
       workspaceId: { type: "string", required: false, input: false },
+      // Pre-organization workspace name, read once when the workspace is adopted.
       workspaceName: { type: "string", required: false, input: false },
     },
   },
@@ -194,21 +226,62 @@ export const auth = betterAuth({
     cookiePrefix: product.name.toLowerCase(),
     // Secure cookies whenever we're served over https (prod), even if NODE_ENV says otherwise.
     useSecureCookies: baseURL.startsWith("https://"),
+    // Per-IP limits trust only the header the deploy names (lib/client-ip.ts).
+    ipAddress: clientIpOptions(process.env, baseURL),
   },
 
   plugins: [
     anonymous({ emailDomainName: "demo.invalid" }),
     lastLoginMethod(),
+    // Projects are organizations: owner, admin and member (A1/A2). Roles map onto the
+    // API's (lib/roles.ts); permissions beyond membership are enforced by the API.
+    organization({
+      creatorRole: "owner",
+      // Demo identities live in their sandbox and never own or join a project.
+      allowUserToCreateOrganization: async (user) => !(user as { isAnonymous?: boolean | null }).isAnonymous,
+      membershipLimit: 100,
+      invitationLimit: 100,
+      invitationExpiresIn: INVITATION_EXPIRES_IN,
+      cancelPendingInvitationsOnReInvite: true,
+      // An invitation is accepted by the person who owns the invited address.
+      requireEmailVerificationOnInvitation: true,
+      sendInvitationEmail: async ({ id, email, organization: org, inviter, role }) => {
+        const who = inviter.user.name || inviter.user.email;
+        await sendEmail(
+          actionEmail(email, {
+            appName: product.name,
+            subject: `${who} invited you to ${org.name} on ${product.name}`,
+            intro: `${who} (${inviter.user.email}) invited you to join the ${product.workspaceNoun} ${org.name} on ${product.name} as ${role === "admin" ? "an admin" : "a member"}. The invitation expires in 7 days.`,
+            action: "Accept the invitation",
+            url: `${baseURL}/onboarding/invite/${encodeURIComponent(id)}`,
+            outro: `If you don't know ${who}, ignore this email. Nobody joins anything unless you accept.`,
+          }),
+        );
+      },
+    }),
     jwt({
       jwt: {
         issuer: baseURL,
         audience: product.apiAudience,
         expirationTime: "15m",
-        // Only what the API needs. `sub` (user id) is added by the plugin.
-        definePayload: ({ user }) => ({
-          role: (user.role as string | undefined) ?? "user",
-          [product.workspaceClaim]: (user.workspaceId as string | null | undefined) ?? null,
-        }),
+        // Only what the API needs. `sub` (user id) is added by the plugin. The project
+        // claim is the active organization the user is a member of, and `role` their
+        // role there (lib/roles.ts); the API gates admin actions on it.
+        definePayload: async ({ user, session }) => {
+          const isAnonymous = (user as { isAnonymous?: boolean | null }).isAnonymous;
+          if (isAnonymous || user.role === "demo") {
+            return { role: "demo", [product.workspaceClaim]: product.demoWorkspace };
+          }
+          const workspace = await resolveWorkspace(
+            user.id,
+            session.activeOrganizationId as string | null | undefined,
+            user.workspaceId as string | null | undefined,
+          );
+          return {
+            role: workspaceRoleOf({ role: user.role as string | undefined, membershipRole: workspace?.role }),
+            [product.workspaceClaim]: workspace?.id ?? null,
+          };
+        },
       },
       // Tokens are minted server-side on demand (lib/api.ts); don't sign one on every get-session.
       disableSettingJwtHeader: true,

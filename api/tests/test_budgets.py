@@ -72,7 +72,7 @@ def demo(client, caller, monkeypatch):
     return load_sample(client)["id"]
 
 
-def test_global_reservation_serializes_workers(client, demo, monkeypatch):
+def test_global_reservation_serializes_workers(client, demo, monkeypatch, no_preflight):
     monkeypatch.setattr(get_settings(), "demo_daily_budget_usd", Decimal("0.30"))
     for _ in range(2):
         start(client, demo)

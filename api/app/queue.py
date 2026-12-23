@@ -10,6 +10,11 @@ becomes claimable again and another worker resumes it. Each claim gets a fresh
 `lease_token`; `fenced()` checks it inside the transaction that writes, so a worker
 that lost its lease without noticing (a long GC pause, a network partition) gets
 LeaseLost instead of overwriting the new owner's work.
+
+Claims are fair across projects: a project with PROJECT_MAX_RUNNING jobs already
+running is skipped, so its backlog waits behind its own work, not everyone else's.
+The limit is soft (two claimers racing can each see room), which is enough to stop
+one project from filling every worker.
 """
 
 import secrets
@@ -37,6 +42,9 @@ class Lease:
     seconds: int
     is_demo: bool
     token_budget: int
+    project_id: str = ""
+    # Provider failures handed back so far (429, 5xx, timeouts); see retry_later().
+    retries: int = 0
 
     @property
     def exhausted(self) -> bool:
@@ -46,7 +54,9 @@ class Lease:
 async def enqueue(
     conn: DbConn, *, is_demo: bool, run_id: str | None = None, eval_id: str | None = None
 ) -> str:
-    """Call inside the transaction that inserts the run or eval."""
+    """Call inside the transaction that inserts the run or eval. The job takes the
+    project of its run or eval (a trigger fills jobs.project_id), which the fair claim
+    groups by."""
     job_id = new_id("job")
     await conn.execute(
         "INSERT INTO jobs (id, run_id, eval_id, is_demo, token_budget) VALUES (%s, %s, %s, %s, %s)",
@@ -55,8 +65,16 @@ async def enqueue(
     return job_id
 
 
-async def claim(pool: DbPool, *, owner: str, lease_seconds: int) -> Lease | None:
-    """The next due job, or one whose lease expired. None when there is nothing to do."""
+async def claim(
+    pool: DbPool, *, owner: str, lease_seconds: int, project_max_running: int | None = None
+) -> Lease | None:
+    """The next due job, or one whose lease expired. None when there is nothing to do.
+
+    Oldest due first, among projects under `project_max_running` live jobs. A job whose
+    lease expired is always claimable: it already counts against its project.
+    """
+    if project_max_running is None:
+        project_max_running = get_settings().project_max_running
     async with pool.connection() as conn:
         cur = await conn.execute(
             """
@@ -64,20 +82,24 @@ async def claim(pool: DbPool, *, owner: str, lease_seconds: int) -> Lease | None
                    lease_token = %(token)s, lease_owner = %(owner)s,
                    lease_until = now() + %(lease)s
             WHERE id = (
-                SELECT id FROM jobs
-                WHERE (status = 'queued' AND run_after <= now())
-                   OR (status = 'running' AND lease_until < now())
-                ORDER BY run_after, created_at
+                SELECT j.id FROM jobs j
+                WHERE (j.status = 'running' AND j.lease_until < now())
+                   OR (j.status = 'queued' AND j.run_after <= now()
+                       AND (SELECT count(*) FROM jobs r
+                            WHERE r.project_id = j.project_id AND r.status = 'running'
+                              AND r.lease_until >= now()) < %(max_running)s)
+                ORDER BY j.run_after, j.created_at
                 LIMIT 1
                 FOR UPDATE SKIP LOCKED
             )
             RETURNING id, run_id, eval_id, attempts, max_attempts, lease_token,
-                      is_demo, token_budget
+                      is_demo, token_budget, project_id, retries
             """,
             {
                 "token": secrets.token_hex(8),
                 "owner": owner,
                 "lease": timedelta(seconds=lease_seconds),
+                "max_running": project_max_running,
             },
         )
         row = await cur.fetchone()
@@ -93,6 +115,8 @@ async def claim(pool: DbPool, *, owner: str, lease_seconds: int) -> Lease | None
         seconds=lease_seconds,
         is_demo=row["is_demo"],
         token_budget=row["token_budget"],
+        project_id=row["project_id"],
+        retries=row["retries"],
     )
 
 
@@ -139,13 +163,28 @@ async def fail(conn: DbConn, lease: Lease, error: str) -> None:
     )
 
 
-async def retry_later(pool: DbPool, lease: Lease, error: str, delay_seconds: float) -> None:
-    """Hand the job back after an infrastructure error; the attempt counts."""
+async def retry_later(
+    pool: DbPool, lease: Lease, error: str, delay_seconds: float, *, provider: bool = False
+) -> None:
+    """Hand the job back after a failure, to run again after `delay_seconds`.
+
+    An infrastructure error (the default) spends the attempt. A provider failure
+    (`provider=True`: rate limit, 5xx, timeout) gives the attempt back and counts a
+    retry instead, so a flaky provider can't use up the allowance for crashes.
+    """
     async with fenced(pool, lease) as conn:
         await conn.execute(
             "UPDATE jobs SET status = 'queued', run_after = now() + %s, last_error = %s,"
+            " attempts = CASE WHEN %s THEN greatest(attempts - 1, 0) ELSE attempts END,"
+            " retries = retries + CASE WHEN %s THEN 1 ELSE 0 END,"
             " lease_token = NULL, lease_owner = NULL, lease_until = NULL WHERE id = %s",
-            (timedelta(seconds=delay_seconds), error[:500], lease.job_id),
+            (
+                timedelta(seconds=delay_seconds),
+                error[:500],
+                provider,
+                provider,
+                lease.job_id,
+            ),
         )
 
 

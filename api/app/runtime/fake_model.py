@@ -107,6 +107,8 @@ class FakeModelClient:
         tools: Sequence[ToolSpec],
         remaining_tokens: int,
     ) -> ModelTurn:
+        if model in GENERIC_MODELS:
+            return self._generic(model, system, messages, tools)
         prompt_text = system + "".join(_message_text(m) for m in messages)
         tool_names = {t.name for t in tools}
         searched = any(isinstance(m, ToolResultMessage) for m in messages)
@@ -172,6 +174,27 @@ class FakeModelClient:
             model=model,
         )
 
+    def _generic(
+        self, model: str, system: str, messages: Sequence[Message], tools: Sequence[ToolSpec]
+    ) -> ModelTurn:
+        """`fake:extract` and `fake:answer`, the offline models behind the JSON extractor,
+        Docs Q&A and Blank templates. Each searches Conduit first when it has the tool."""
+        prompt_text = system + "".join(_message_text(m) for m in messages)
+        request = _ticket(messages)
+        if CONDUIT_SEARCH in {t.name for t in tools} and not _called(messages, CONDUIT_SEARCH):
+            query = re.sub(r"\s+", " ", request).strip()[:300]
+            return self._call(model, prompt_text, CONDUIT_SEARCH, {"query": query})
+        if model == "extract":
+            answer = json.dumps(extract_invoice(request))
+        else:
+            answer = plain_answer(request, messages)
+        return ModelTurn(
+            text=answer,
+            tool_calls=(),
+            usage=Usage(_estimate_tokens(prompt_text), _estimate_tokens(answer)),
+            model=model,
+        )
+
     @staticmethod
     def _call(model: str, prompt_text: str, name: str, args: dict[str, object]) -> ModelTurn:
         call = ToolCall(id=f"call_{name}", name=name, args=args)
@@ -230,6 +253,59 @@ class FakeModelClient:
             "summary": summary,
             "action": action,
         }
+
+
+# Offline stand-ins for agents that don't triage (contract K5 output presets).
+GENERIC_MODELS = ("extract", "answer")
+_INVOICE_NUMBER = re.compile(r"\b([A-Z]{2,5}-\d{2,8})\b")
+_VENDOR = re.compile(r"\bfrom\s+([A-Z][\w&'-]*(?:\s+[A-Z][\w&'-]*){0,4})")
+_AMOUNT = re.compile(r"(?:\b(USD|EUR|GBP)\s*|([$\u20ac\u00a3])\s*)(\d[\d,]*(?:\.\d+)?)")
+_DATE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
+_SYMBOLS = {"$": "USD", "\u20ac": "EUR", "\u00a3": "GBP"}
+
+
+def extract_invoice(text: str) -> dict[str, object]:
+    """`fake:extract`: invoice fields found by pattern, null where nothing matches. It
+    only knows invoices; a template edited for other fields needs a real model."""
+    number = _INVOICE_NUMBER.search(text)
+    vendor = _VENDOR.search(text)
+    amount = _AMOUNT.search(text)
+    date = _DATE.search(text)
+    currency = None
+    total: float | None = None
+    if amount:
+        currency = amount[1] or _SYMBOLS.get(amount[2] or "")
+        total = float(amount[3].replace(",", ""))
+    return {
+        "invoice_number": number[1] if number else None,
+        "vendor": vendor[1].strip() if vendor else None,
+        "total": total,
+        "currency": currency,
+        "due_date": date[1] if date else None,
+    }
+
+
+def plain_answer(request: str, messages: Sequence[Message]) -> str:
+    """`fake:answer`: quotes the best Conduit passage when it searched, else says what it
+    is. Plain text, for the text output preset."""
+    for m in messages:
+        if isinstance(m, ToolResultMessage) and m.call.name == CONDUIT_SEARCH:
+            hits = [h for h in m.result.get("hits", []) if isinstance(h, dict)]
+            if not hits:
+                return "I couldn't find anything about that in the documents."
+            top = hits[0]
+            passage = re.sub(r"\s+", " ", str(top.get("text") or "")).strip()
+            if len(passage) > 280:
+                passage = passage[:279].rstrip() + "\u2026"
+            source = top.get("title") or top.get("document_id") or "a document"
+            return f"From {source}: {passage}" if passage else f"See {source}."
+    topic = re.sub(r"\s+", " ", request).strip()
+    if len(topic) > 160:
+        topic = topic[:159].rstrip() + "\u2026"
+    return (
+        f"Offline answer to: {topic} (This is Tracebase's fake model."
+        " Choose a real model in a new version for real answers.)"
+    )
 
 
 def _called(messages: Sequence[Message], name: str) -> bool:

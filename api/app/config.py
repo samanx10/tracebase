@@ -2,7 +2,7 @@ from decimal import Decimal
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -50,6 +50,11 @@ class Settings(BaseSettings):
     # Lets a project connect to a Conduit on localhost or a private network (local
     # stacks, docker). Off by default, like model base URLs.
     conduit_url_allow_private: bool = False
+    # --- W9 (Conduit link) ---
+    # The web app's public origin, for the run links Conduit shows its approvers
+    # ("Open run in Tracebase"). Unset: the web origin tokens are issued by (auth_issuer).
+    tracebase_web_url: str | None = None
+    # --- end W9 ---
 
     approval_ttl_seconds: int = Field(default=86400, gt=0, le=604800)
     demo_approval_ttl_seconds: int = Field(default=3600, gt=0, le=604800)
@@ -74,6 +79,57 @@ class Settings(BaseSettings):
     job_lease_seconds: int = 30
     # Cloud Run allows 10 s between SIGTERM and SIGKILL.
     worker_shutdown_grace_seconds: float = 6.0
+
+    # ---- W7 runtime: run control, resilience and ops ------------------------------
+    # Whole-job deadlines (per claim of the job) and the bound on one local tool call.
+    run_deadline_seconds: float = Field(default=900, gt=0, le=86400)
+    eval_deadline_seconds: float = Field(default=7200, gt=0, le=86400)
+    tool_timeout_seconds: float = Field(default=30, gt=0, le=3600)
+    # Provider failures (429, 5xx, timeouts) hand the job back this many times before
+    # the run fails. Evals get more: one 429 at trial 140 shouldn't cost the verdict.
+    run_max_retries: int = Field(default=3, ge=0, le=20)
+    eval_max_retries: int = Field(default=10, ge=0, le=50)
+    # Longest wait between provider retries, whatever Retry-After asks for.
+    retry_max_delay_seconds: float = Field(default=300, gt=0, le=3600)
+    # Fair claiming: a project with this many jobs running waits for one to finish.
+    project_max_running: int = Field(default=2, ge=1, le=100)
+    # Per project: queued + running jobs allowed, and a token bucket on creation.
+    project_max_queued: int = Field(default=50, ge=1, le=10000)
+    run_rate_per_minute: float = Field(default=60, gt=0)
+    run_rate_burst: int = Field(default=20, ge=1)
+    # Trials of one eval run at once (a project setting can lower or raise it).
+    eval_concurrency: int = Field(default=4, ge=1, le=16)
+    # Refuse to start while migrations are pending (1 = start anyway, /readyz says 503).
+    allow_pending_migrations: bool = False
+    # json (one object per line, for log collectors) or text (local development).
+    log_level: str = "INFO"
+    log_format: Literal["json", "text"] = "json"
+    # The worker's own pool, so heartbeats never wait behind request traffic.
+    worker_pool_timeout_seconds: float = Field(default=5, gt=0, le=60)
+    worker_pool_max_lifetime_seconds: float = Field(default=1800, ge=60)
+    # Live progress streams end after this long with `event: reauth`; browsers
+    # reconnect through the web app, which checks the session again.
+    sse_max_lifetime_seconds: float = Field(default=900, gt=0, le=86400)
+    sse_max_streams_per_user: int = Field(default=10, ge=1, le=1000)
+    # Webhooks: delivery timeout, attempts before an event is dropped, and whether
+    # endpoints may resolve to private addresses (local receivers in development).
+    webhook_timeout_seconds: float = Field(default=10, gt=0, le=60)
+    webhook_max_attempts: int = Field(default=8, ge=1, le=20)
+    webhook_url_allow_private: bool = False
+    # Runs older than this many days are deleted, except those an eval or a case uses.
+    # Unset keeps everything.
+    run_retention_days: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def _runtime_limits(self) -> "Settings":
+        # A heartbeat waits up to the pool timeout for a connection. Three missed
+        # heartbeats fit in a lease, so a busy pool can't cost a job its lease.
+        if self.job_lease_seconds < 3 * self.worker_pool_timeout_seconds:
+            raise ValueError(
+                "JOB_LEASE_SECONDS must be at least 3 x WORKER_POOL_TIMEOUT_SECONDS"
+                f" ({self.job_lease_seconds} < 3 x {self.worker_pool_timeout_seconds})"
+            )
+        return self
 
 
 @lru_cache

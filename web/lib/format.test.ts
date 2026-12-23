@@ -56,3 +56,16 @@ test("relative time", () => {
   assert.equal(formatRelative("2026-12-01T07:00:00Z", now), "5h ago");
   assert.equal(formatRelative("2026-11-28T07:00:00Z", now), "Nov 28");
 });
+
+test("countdowns and ages", async () => {
+  const { formatAge, formatCountdown } = await import("./format.ts");
+  const now = Date.parse("2026-12-23T12:00:00Z");
+  assert.equal(formatCountdown("2026-12-23T12:00:30Z", now), "in 30s");
+  assert.equal(formatCountdown("2026-12-23T12:15:00Z", now), "in 15m");
+  assert.equal(formatCountdown("2026-12-23T15:00:00Z", now), "in 3h");
+  assert.equal(formatCountdown("2026-12-25T12:00:00Z", now), "in 2d");
+  assert.equal(formatCountdown("2026-12-23T11:00:00Z", now), "expired");
+  assert.equal(formatAge("2026-12-23T11:59:15Z", now), "45s");
+  assert.equal(formatAge("2026-12-23T08:55:00Z", now), "3h 5m");
+  assert.equal(formatAge("2026-12-21T08:00:00Z", now), "2d 4h");
+});

@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
 # Tracebase and Conduit on one machine, wired together. Local development only.
 #
-#   deploy/joint/up.sh                 build and start both stacks
-#   deploy/joint/up.sh seed <tenant>   create a Conduit agent for that workspace
-#   deploy/joint/down.sh [-v]          stop both (-v also deletes their data)
+#   deploy/joint/up.sh                         build and start both stacks
+#   deploy/joint/up.sh seed <tenant> [grants]  create a Conduit agent for that workspace
+#   deploy/joint/up.sh docs <tenant>           load Conduit's sample documents (acme only)
+#   deploy/joint/up.sh token <tenant>          mint a one-hour Conduit admin API key
+#   deploy/joint/down.sh [-v]                  stop both (-v also deletes their data)
+#
+# seed, docs and token print JSON on stdout (and nothing else there), so scripts
+# and the joint CI workflow can read them.
 #
 # Needs Docker and a Conduit checkout next to this repo (or CONDUIT_DIR).
 # Then: Conduit at http://localhost:3001, Tracebase at http://localhost:3002.
@@ -51,13 +56,54 @@ wait_for() {
   return 1
 }
 
-if [ "${1:-}" = "seed" ]; then
-  tenant=${2:?usage: up.sh seed <tenant id shown on Conduit Overview>}
-  # The gateway image carries the seeder; it prints the credentials once.
-  conduit --profile full run --rm --no-deps --entrypoint /usr/local/bin/seed-agent migrate \
-    -tenant "$tenant" -url http://host.docker.internal:8001
-  exit 0
-fi
+# A workspace id as Conduit shows it (Better Auth organization ids, or acme).
+valid_tenant() {
+  if ! [[ ${1:-} =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$ ]]; then
+    echo "\"${1:-}\" isn't a Conduit workspace id: copy it from Conduit's Overview (letters, digits, _ and -)." >&2
+    exit 2
+  fi
+}
+
+case "${1:-}" in
+  seed)
+    tenant=${2:-}
+    valid_tenant "$tenant"
+    grants=${3:-search_documents,get_passage,lookup_user,reset_password}
+    if ! [[ $grants =~ ^[a-z][a-z0-9_]*(,[a-z][a-z0-9_]*)*$ ]]; then
+      echo "grants must be tool names separated by commas, such as search_documents,reset_password" >&2
+      exit 2
+    fi
+    # Inside the running gateway, so the seeder uses the gateway's DATABASE_URL (the
+    # migrate service has none). It prints the credentials once.
+    conduit --profile full exec -T gateway /usr/local/bin/seed-agent \
+      -tenant "$tenant" -grants "$grants" -url http://host.docker.internal:8001
+    exit 0
+    ;;
+  docs)
+    tenant=${2:-acme}
+    valid_tenant "$tenant"
+    # Conduit's demo corpus, including the planted INV-5512 invoice; the running
+    # ingest worker embeds it within a minute.
+    conduit --profile full exec -T -e DATABASE_URL=postgres://conduit:conduit@db:5432/conduit \
+      ingest python -m ingest.seed --tenant "$tenant" >&2
+    echo '{"tenant":"'"$tenant"'","queued":true}'
+    exit 0
+    ;;
+  token)
+    tenant=${2:-}
+    valid_tenant "$tenant"
+    # A short-lived admin API key for scripts (approving held calls in tests). The
+    # command refuses to run without CONDUIT_DEV=1.
+    conduit --profile full exec -T -e CONDUIT_DEV=1 gateway /usr/local/bin/mint-dev-token \
+      -tenant "$tenant" -name "joint stack"
+    exit 0
+    ;;
+  "") ;;
+  *)
+    echo "usage: up.sh [seed <tenant> [grants] | docs <tenant> | token <tenant>]" >&2
+    exit 2
+    ;;
+esac
 
 echo "Starting Conduit ($CONDUIT)"
 conduit --profile full up -d --build
@@ -80,12 +126,14 @@ Sign-up links go to the logs (no mail server here):
   docker compose logs web | grep -i http
 
 Wire them together (Conduit's docs/TRACEBASE.md):
-  1. Conduit: sign up, name a workspace, upload documents, then Agents > New agent
-     and grant it tools. Copy the client ID and secret (shown once).
+  1. Conduit: sign up, name a workspace, load the sample documents, then
+     Agents > New agent and grant it tools. Copy its connection string.
      Or: deploy/joint/up.sh seed <tenant id from Conduit's Overview>
-  2. Tracebase: sign up, then Settings > Conduit:
+  2. Tracebase: sign up, then Settings > Conduit and paste the connection string
+     (or Conduit's "Open in Tracebase" link fills it in). Test and save.
+     Typing it in instead:
        Gateway URL  http://host.docker.internal:8001
        Web URL      http://localhost:3001
-     Save, then Test connection.
+     Inside Docker, localhost is the Tracebase server itself, not your machine.
   3. Tracebase: Load the Conduit sample agent, or pick conduit.* tools in a version.
 MSG

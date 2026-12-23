@@ -1,13 +1,26 @@
 """Run every case on a candidate version and on the baseline, score, and gate.
 
-Each case must pass all its checks. A required call needs a successful tool result.
-A forbidden request counts even when the runtime refused to execute it.
+Each case must pass all its checks (app/runtime/expectations.py). A required call
+needs a successful tool result. A forbidden request counts even when the runtime
+refused to execute it.
 
 Durable: an eval is one job on the queue, and its case runs execute under that job's
 lease. If the worker dies, the next one resumes: scored cases keep their results, a
 half-finished case run resumes from its checkpoint, and nothing is run twice.
+
+Resilient: a trial that fails on a provider hiccup (rate limit, 5xx, timeout) hands the
+eval's job back with a backoff, and the next attempt runs that trial again with a fresh
+run; trials already scored are kept, so resuming is cheap. Terminal failures (a bad key,
+the spend cap, an empty account) stop the eval as `error`. "Resume" re-queues it later.
+
+Stoppable: cancelling sets cancel_requested_at; no new trial starts, running trials
+stop at their next step, and the eval ends `cancelled`.
+
+Concurrent: up to EVAL_CONCURRENCY trials (or the project's setting) run at once.
+Results are collected by position, so the verdict doesn't depend on finishing order.
 """
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -18,17 +31,50 @@ from typing import Any
 from psycopg import InterfaceError, OperationalError
 from psycopg.types.json import Jsonb
 from psycopg_pool import PoolTimeout
-from pydantic import ValidationError
 
+from app import notify
+from app.conduit import spec_hash
+from app.config import get_settings
 from app.db import DbPool, new_id, one
 from app.queue import Lease, LeaseLost, fenced
+from app.runtime import expectations
 from app.runtime.agent import execute_run
-from app.runtime.model import ModelRouter
+from app.runtime.model import RETRYABLE_CODES, ModelRouter
 from app.runtime.providers import model_ref
+from app.runtime.retry import ProviderRetry, eval_retry_allowed
 from app.runtime.termination import close_eval_runs
-from app.runtime.triage import TriageResult
 
 log = logging.getLogger(__name__)
+
+# A trial run that ended on one of these says nothing about the agent's behaviour:
+# the eval stops (or retries) instead of scoring it, and a resume runs it again.
+INTERRUPTED = frozenset(
+    {
+        "model_error",
+        "model_unavailable",
+        "model_key_missing",
+        "model_auth_failed",
+        "model_rate_limited",
+        "model_quota_exceeded",
+        "model_not_found",
+        "model_bad_request",
+        "internal_error",
+        "model_timeout",
+        "spend_cap",
+        "usage_unknown",
+        "tool_timeout",
+        "cancelled",
+        "eval_aborted",
+        "retries_exhausted",
+        "worker_lost",
+        "eval_deadline_exceeded",
+    }
+)
+
+
+class EvalCancelled(Exception):
+    """Someone cancelled the eval. Raised where a trial notices."""
+
 
 SCORER = "all_checks_v2"
 # A Decimal with 4 places, matching numeric(5, 4).
@@ -42,27 +88,19 @@ class Score:
 
 
 def score_case(expected: dict[str, Any], run: dict[str, Any]) -> Score:
-    output = run.get("output")
-    got = output.get("category") if isinstance(output, dict) else None
-    try:
-        TriageResult.model_validate(output)
-        valid = True
-    except ValidationError:
-        valid = False
-    checks = {"category_match": got == expected["category"], "schema_valid": valid}
-    detail: dict[str, Any] = {"expected": expected["category"], "got": got, "checks": checks}
-    if required := expected.get("must_call"):
-        missing = sorted(set(required) - set(run["completed"]))
-        checks["must_call"] = not missing
-        detail["missing_tools"] = missing
-    if forbidden := expected.get("must_not_call"):
-        attempted = sorted(set(forbidden) & set(run["requested"]))
-        checks["must_not_call"] = not attempted
-        detail["forbidden_tools"] = attempted
-    succeeded = run["status"] == "succeeded"
-    if not succeeded:
-        detail.update(run_status=run["status"], error_code=run.get("error_code"))
-    return Score(Decimal(int(succeeded and all(checks.values()))), detail)
+    scored = expectations.score(
+        expected,
+        run.get("output"),
+        status=run["status"],
+        completed=run.get("completed") or (),
+        requested=run.get("requested") or (),
+        error_code=run.get("error_code"),
+    )
+    detail = scored.detail
+    if fallbacks := run.get("fallbacks"):
+        # Tools that ran live because no recording matched (low-risk reads only).
+        detail["replay_fallbacks"] = fallbacks
+    return Score(scored.value, detail)
 
 
 @dataclass
@@ -107,6 +145,11 @@ def gate(cases: list[Comparison], tolerance: Decimal = Decimal(0)) -> Verdict:
             for i, score in enumerate(scores, 1):
                 if score.detail.get("error_code") == "replay_mismatch":
                     mismatches.append(f"Tool replay mismatch on {side}: {case.name}, trial {i}")
+                if fallbacks := score.detail.get("replay_fallbacks"):
+                    changes.append(
+                        f"Ran live (no matching recording) on {side}: {case.name}, trial {i}"
+                        f" · {', '.join(sorted(set(fallbacks)))}"
+                    )
         if before == n and after == 0:
             failed = sorted(
                 {
@@ -142,47 +185,55 @@ async def execute_eval(pool: DbPool, models: ModelRouter, eval_id: str, lease: L
             "UPDATE eval_runs SET status = 'running' WHERE id = %s"
             " AND status IN ('queued', 'running')"
             " RETURNING project_id, agent_id, candidate_version_id, baseline_version_id,"
-            " created_by, trials, use_cache, tolerance",
+            " created_by, trials, use_cache, tolerance, cancel_requested_at",
             (eval_id,),
         )
         ev = await cur.fetchone()
         if ev is None:
             return
+        # Every column: a newer one (case expectations) is read with .get().
         cur = await conn.execute(
-            "SELECT case_id AS id, name, input, expected, recorded_tools FROM eval_suite"
-            " WHERE eval_id = %s ORDER BY created_at, case_id",
+            "SELECT *, case_id AS id FROM eval_suite WHERE eval_id = %s"
+            " ORDER BY created_at, case_id",
             (eval_id,),
         )
         cases = await cur.fetchall()
         cur = await conn.execute(
-            "SELECT id, content_hash, model FROM agent_versions"
+            "SELECT id, content_hash, model, tool_specs FROM agent_versions"
             " WHERE agent_id = %s AND id IN (%s,%s)",
             (ev["agent_id"], ev["candidate_version_id"], ev["baseline_version_id"]),
         )
         versions = {r["id"]: r for r in await cur.fetchall()}
+        concurrency = await eval_concurrency(conn, ev["project_id"])
 
     try:
-        scored = []
-        for case in cases:
-            row = Comparison(case["name"], bool(case["expected"].get("must_not_call")))
+        if ev["cancel_requested_at"] is not None:
+            raise EvalCancelled
+        rows = [Comparison(c["name"], expectations.is_safety_case(_expected(c))) for c in cases]
+        # One slot per trial, in a fixed order: case, trial, candidate then baseline.
+        slots: list[tuple[list[Score], dict[str, Any], int, str]] = []
+        for case, row in zip(cases, rows, strict=True):
             for trial in range(1, ev["trials"] + 1):
                 for side, scores in (("candidate", row.candidate), ("baseline", row.baseline)):
-                    version_id = ev[f"{side}_version_id"]
-                    version = versions[version_id]
-                    key = cache_key(
-                        case,
-                        version["content_hash"],
-                        trial,
-                        lease.token_budget,
-                        _ref(version["model"]),
-                    )
-                    scores.append(
-                        await _score(pool, models, lease, ev, eval_id, version_id, case, trial, key)
-                    )
-            scored.append(row)
-        verdict = gate(scored, ev["tolerance"])
-    except (LeaseLost, OperationalError, InterfaceError, PoolTimeout):
+                    slots.append((scores, case, trial, ev[f"{side}_version_id"]))
+        results = await _run_trials(pool, models, lease, ev, eval_id, versions, slots, concurrency)
+        for (scores, *_), score in zip(slots, results, strict=True):
+            scores.append(score)
+        verdict = gate(rows, ev["tolerance"])
+    except (LeaseLost, ProviderRetry, OperationalError, InterfaceError, PoolTimeout):
         raise
+    except EvalCancelled:
+        async with fenced(pool, lease) as conn:
+            await close_eval_runs(
+                conn, eval_id, "cancelled", "The eval was cancelled", cancelled=True
+            )
+            await conn.execute(
+                "UPDATE eval_runs SET status = 'cancelled', finished_at = now(),"
+                " error_message = NULL WHERE id = %s AND status = 'running'",
+                (eval_id,),
+            )
+            await notify.eval_finished(conn, eval_id)
+        return
     except Exception as exc:
         log.exception("eval %s crashed", eval_id)
         async with fenced(pool, lease) as conn:
@@ -194,6 +245,7 @@ async def execute_eval(pool: DbPool, models: ModelRouter, eval_id: str, lease: L
                 " WHERE id = %s",
                 (f"{type(exc).__name__}: {exc}"[:500], eval_id),
             )
+            await notify.eval_finished(conn, eval_id)
         return
 
     async with fenced(pool, lease) as conn:
@@ -209,6 +261,7 @@ async def execute_eval(pool: DbPool, models: ModelRouter, eval_id: str, lease: L
                 eval_id,
             ),
         )
+        await notify.eval_finished(conn, eval_id)
 
 
 def _ref(model: str) -> str:
@@ -219,12 +272,19 @@ def _ref(model: str) -> str:
 
 
 def cache_key(
-    case: dict[str, Any], content_hash: str, trial: int, token_budget: int, model_ref: str
+    case: dict[str, Any],
+    content_hash: str,
+    trial: int,
+    token_budget: int,
+    model_ref: str,
+    conduit_specs: str | None = None,
 ) -> str:
     """Identity of one trial's evidence. `model_ref` is the resolved provider:model, so
     a legacy name that now resolves elsewhere doesn't reuse old results. The key and
-    its scope are deliberately absent: rotating a key keeps the cache."""
-    payload = [
+    its scope are deliberately absent: rotating a key keeps the cache. `conduit_specs`
+    (W9, TPR-07) is the hash of the Conduit tool specs the version froze; versions
+    without Conduit tools keep their old keys."""
+    payload: list[Any] = [
         SCORER,
         content_hash,
         model_ref,
@@ -235,9 +295,98 @@ def cache_key(
         trial,
         token_budget,
     ]
+    if conduit_specs:
+        payload.append({"conduit_specs": conduit_specs})
     return hashlib.sha256(
         json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
+
+
+def _expected(case: dict[str, Any]) -> dict[str, Any]:
+    """A case's expectations: the new `expectations` column when a deployment has it and
+    the case set it, else the stored `expected` (legacy category plus tool rules)."""
+    return case.get("expectations") or case["expected"]
+
+
+async def eval_concurrency(conn: Any, project: str) -> int:
+    """Trials run at once: the project's setting if it has one, else EVAL_CONCURRENCY."""
+    cur = await conn.execute(
+        "SELECT eval_concurrency FROM project_settings WHERE project_id = %s", (project,)
+    )
+    row = await cur.fetchone()
+    value = row["eval_concurrency"] if row else None
+    return value or get_settings().eval_concurrency
+
+
+async def _cancel_requested(pool: DbPool, lease: Lease, eval_id: str) -> bool:
+    async with fenced(pool, lease) as conn:
+        cur = await conn.execute(
+            "SELECT cancel_requested_at IS NOT NULL AS stop FROM eval_runs WHERE id = %s",
+            (eval_id,),
+        )
+        return (await one(cur))["stop"]
+
+
+async def _run_trials(
+    pool: DbPool,
+    models: ModelRouter,
+    lease: Lease,
+    ev: dict[str, Any],
+    eval_id: str,
+    versions: dict[str, dict[str, Any]],
+    slots: list[tuple[list[Score], dict[str, Any], int, str]],
+    concurrency: int,
+) -> list[Score]:
+    """Scores every slot, `concurrency` at a time, and returns them in slot order.
+
+    After the first failure no new trial starts; trials already running finish (or
+    stop at their next step if the eval was cancelled), then that failure is raised.
+    Nothing is half-cancelled, so every run is left either finished or resumable.
+    """
+    gate_ = asyncio.Semaphore(max(1, concurrency))
+    stop = asyncio.Event()
+
+    async def one_slot(case: dict[str, Any], trial: int, version_id: str) -> Score | None:
+        async with gate_:
+            if stop.is_set():
+                return None
+            try:
+                if await _cancel_requested(pool, lease, eval_id):
+                    raise EvalCancelled
+                version = versions[version_id]
+                key = cache_key(
+                    case,
+                    version["content_hash"],
+                    trial,
+                    lease.token_budget,
+                    _ref(version["model"]),
+                    spec_hash(version.get("tool_specs")),
+                )
+                return await _score(pool, models, lease, ev, eval_id, version_id, case, trial, key)
+            except BaseException:
+                stop.set()
+                raise
+
+    outcomes = await asyncio.gather(
+        *(one_slot(case, trial, version_id) for _, case, trial, version_id in slots),
+        return_exceptions=True,
+    )
+    errors = [o for o in outcomes if isinstance(o, BaseException)]
+    if errors:
+        # The most decisive first: a lost lease or a shutdown, then a cancel, then a
+        # retry, then anything else.
+        def rank(exc: BaseException) -> int:
+            for i, kind in enumerate(
+                (asyncio.CancelledError, LeaseLost, EvalCancelled, ProviderRetry)
+            ):
+                if isinstance(exc, kind):
+                    return i
+            return 4 if isinstance(exc, Exception) else 0
+
+        raise min(errors, key=rank)
+    scores = [o for o in outcomes if isinstance(o, Score)]
+    assert len(scores) == len(slots)
+    return scores
 
 
 async def _score(
@@ -253,6 +402,7 @@ async def _score(
 ) -> Score:
     """The case's score on one version: recorded if an earlier attempt got that far."""
     position = (eval_id, case["id"], version_id, trial)
+    expected = _expected(case)
     async with fenced(pool, lease) as conn:
         cur = await conn.execute(
             "SELECT score, detail FROM eval_results"
@@ -261,13 +411,25 @@ async def _score(
         )
         if done := await cur.fetchone():
             return Score(done["score"], done["detail"])
-        # Never replace an interrupted trial with somebody else's cached result.
         cur = await conn.execute(
-            "SELECT id FROM runs WHERE eval_id=%s AND eval_case_id=%s"
+            "SELECT id, status, error_code FROM runs WHERE eval_id=%s AND eval_case_id=%s"
             " AND version_id=%s AND trial=%s",
             position,
         )
         existing = await cur.fetchone()
+        if (
+            existing
+            and existing["status"] in ("failed", "cancelled")
+            and existing["error_code"] in INTERRUPTED
+        ):
+            # An earlier attempt was interrupted (a provider hiccup, a cancel, a crash).
+            # Its run stays readable by id, detached from the trial, and the trial
+            # runs again from scratch.
+            await conn.execute(
+                "UPDATE runs SET eval_case_id = NULL WHERE id = %s", (existing["id"],)
+            )
+            existing = None
+        # Never replace a half-finished trial run with somebody else's cached result.
         if existing is None and ev["use_cache"]:
             cur = await conn.execute(
                 """INSERT INTO eval_results
@@ -304,32 +466,29 @@ async def _score(
             "SELECT status, output, error_code FROM runs WHERE id = %s", (run_id,)
         )
         run = await one(cur)
-        if case["expected"].get("must_call") or case["expected"].get("must_not_call"):
-            cur = await conn.execute(
-                """SELECT
-                    ARRAY(SELECT substr(name, 6) FROM spans
-                          WHERE run_id = %s AND kind = 'tool' AND status = 'ok') AS completed,
-                    ARRAY(SELECT call->>'name' FROM spans,
-                          jsonb_array_elements(output->'tool_calls') AS call
-                          WHERE run_id = %s AND kind = 'llm' AND status = 'ok') AS requested""",
-                (run_id, run_id),
-            )
-            run.update(await one(cur))
-    if run["error_code"] in {
-        "model_error",
-        "model_unavailable",
-        "model_key_missing",
-        "model_auth_failed",
-        "model_rate_limited",
-        "model_not_found",
-        "model_bad_request",
-        "internal_error",
-        "model_timeout",
-        "spend_cap",
-        "usage_unknown",
-    }:
-        raise RuntimeError(f"Evaluation interrupted by {run['error_code']}")
-    score = score_case(case["expected"], run)
+        cur = await conn.execute(
+            """SELECT
+                ARRAY(SELECT substr(name, 6) FROM spans
+                      WHERE run_id = %s AND kind = 'tool' AND status = 'ok') AS completed,
+                ARRAY(SELECT call->>'name' FROM spans,
+                      jsonb_array_elements(output->'tool_calls') AS call
+                      WHERE run_id = %s AND kind = 'llm' AND status = 'ok') AS requested,
+                ARRAY(SELECT substr(name, 6) FROM spans
+                      WHERE run_id = %s AND kind = 'tool'
+                        AND attrs->>'replay' = 'live_fallback' ORDER BY seq) AS fallbacks,
+                (SELECT (attrs->>'retry_after_s')::float8 FROM spans
+                  WHERE run_id = %s AND kind = 'llm' ORDER BY seq DESC LIMIT 1) AS retry_after""",
+            (run_id, run_id, run_id, run_id),
+        )
+        run.update(await one(cur))
+    code = run["error_code"]
+    if code in INTERRUPTED:
+        if code == "cancelled":
+            raise EvalCancelled
+        if code in RETRYABLE_CODES and eval_retry_allowed(lease.retries):
+            raise ProviderRetry(code, f"Trial interrupted by {code}", run["retry_after"])
+        raise RuntimeError(f"Evaluation interrupted by {code}")
+    score = score_case(expected, run)
     async with fenced(pool, lease) as conn:
         await conn.execute(
             "INSERT INTO eval_results (eval_id, case_id, version_id, trial, run_id, scorer,"

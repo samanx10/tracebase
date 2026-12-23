@@ -1,12 +1,16 @@
 import type { Metadata } from "next";
+import { headers } from "next/headers";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { Suspense } from "react";
 
 import { loadSampleAgent } from "@/app/app/run-actions";
+import { NewProjectForm } from "@/components/app/NewProjectForm";
 import { AuthShell } from "@/components/auth/AuthShell";
 import { NameWorkspaceForm } from "@/components/auth/NameWorkspaceForm";
+import { auth } from "@/lib/auth";
 import { product } from "@/lib/product";
+import { memberRole, ROLE_LABEL } from "@/lib/roles";
 import { requireUser } from "@/lib/session";
 
 import { skipOnboarding } from "./actions";
@@ -28,7 +32,7 @@ export default function OnboardingPage({ searchParams }: PageProps<"/onboarding"
 
 async function Onboarding({ searchParams }: Pick<PageProps<"/onboarding">, "searchParams">) {
   const user = await requireUser("/onboarding");
-  const { step } = await searchParams;
+  const { step, error } = await searchParams;
 
   // Demo users arrive with a workspace marker and can load their sample from Overview.
   if (user.isDemo) redirect("/app");
@@ -36,10 +40,88 @@ async function Onboarding({ searchParams }: Pick<PageProps<"/onboarding">, "sear
   if (step === "sample" && user.workspaceId) {
     return <SampleStep />;
   }
+  if (step === "new") {
+    return <NewProjectStep />;
+  }
   if (user.workspaceId && step !== "name") {
     redirect("/app");
   }
-  return <NameStep defaultValue={user.workspaceName ?? ""} />;
+  const invitations = user.workspaceId ? [] : await pendingInvitations();
+  return (
+    <>
+      {error === "create" ? (
+        <p role="alert" className="mb-6 text-sm text-danger">
+          Couldn&apos;t create your {product.workspaceNoun}. Name it below to try again.
+        </p>
+      ) : null}
+      {invitations.length > 0 ? <Invitations invitations={invitations} /> : null}
+      <NameStep defaultValue={user.workspaceName ?? ""} />
+    </>
+  );
+}
+
+type Invitation = { id: string; organizationName: string; role: string };
+
+/** Invitations waiting for this address, so an invited teammate joins instead of starting over. */
+async function pendingInvitations(): Promise<Invitation[]> {
+  try {
+    const list = await auth.api.listUserInvitations({ headers: await headers() });
+    const now = Date.now();
+    return list
+      .filter((i) => i.status === "pending" && new Date(i.expiresAt).getTime() > now)
+      .map((i) => ({ id: i.id, organizationName: i.organizationName, role: i.role }));
+  } catch {
+    // Unverified email, or the auth store is down: onboarding still works without them.
+    return [];
+  }
+}
+
+function Invitations({ invitations }: { invitations: Invitation[] }) {
+  return (
+    <section aria-labelledby="invitations" className="mb-10 rounded-md border border-line p-4">
+      <h2 id="invitations" className="text-sm font-medium text-fg">
+        You&apos;ve been invited
+      </h2>
+      <ul className="mt-3 flex flex-col gap-2">
+        {invitations.map((i) => (
+          <li key={i.id} className="flex items-center justify-between gap-3 text-sm">
+            <span className="min-w-0 truncate text-fg">
+              {i.organizationName} <span className="text-muted">· {ROLE_LABEL[memberRole(i.role)]}</span>
+            </span>
+            <Link
+              href={`/onboarding/invite/${encodeURIComponent(i.id)}`}
+              className="inline-flex min-h-11 shrink-0 items-center rounded-sm px-2 text-accent underline-offset-4 hover:underline"
+            >
+              Join
+            </Link>
+          </li>
+        ))}
+      </ul>
+      <p className="mt-3 text-xs text-muted">Or start a {product.workspaceNoun} of your own below.</p>
+    </section>
+  );
+}
+
+function NewProjectStep() {
+  return (
+    <>
+      <h1 className="text-xl font-semibold tracking-tight text-fg">New {product.workspaceNoun}</h1>
+      <p className="mt-2 text-sm text-muted">
+        A separate {product.workspaceNoun} with its own agents, members, keys and settings. You&apos;ll be its owner.
+      </p>
+      <div className="mt-8">
+        <NewProjectForm placeholder={product.onboarding.nameStep.placeholder} />
+      </div>
+      <div className="mt-4 flex justify-center">
+        <Link
+          href="/app"
+          className="inline-flex min-h-11 items-center rounded-sm px-3 text-sm text-muted underline-offset-4 hover:text-fg hover:underline"
+        >
+          Cancel
+        </Link>
+      </div>
+    </>
+  );
 }
 
 function StepCount({ current }: { current: 1 | 2 }) {

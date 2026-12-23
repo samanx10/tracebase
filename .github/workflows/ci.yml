@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'phase-*']
   pull_request:
 
 permissions:
@@ -14,6 +14,21 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  shared-auth:
+    # Sign-in code shared with Conduit must match the copies recorded in
+    # scripts/shared-auth.lock (no Conduit checkout here: Tracebase's side only).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/check-shared-auth.sh
+
+  docs:
+    # Shell blocks in the docs marked "# ci-check" still run (scripts/docs-lint.sh).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/docs-lint.sh
+
   api:
     runs-on: ubuntu-latest
     defaults:

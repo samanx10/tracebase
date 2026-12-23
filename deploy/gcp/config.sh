@@ -32,3 +32,7 @@ WEB_URL_OVERRIDE="${WEB_URL_OVERRIDE:-}"
 
 # Sender for account email (Resend). Must be on a domain you verified in Resend.
 EMAIL_FROM="${EMAIL_FROM:-}"
+# Public repository and contact links on the site. Unset hides the GitHub, README and
+# "Source and docs" links (and the Contact link falls back on the legal pages).
+SITE_GITHUB_URL="${SITE_GITHUB_URL:-}"
+SITE_CONTACT="${SITE_CONTACT:-}"

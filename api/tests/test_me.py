@@ -36,7 +36,7 @@ def make_token(key: Ed25519PrivateKey = KEY, /, **overrides: object) -> str:
         "aud": SETTINGS.auth_audience,
         "iat": now,
         "exp": now + 900,
-        "role": "user",
+        "role": "owner",
         CLAIM: "ws_1",
     }
     claims.update(overrides)
@@ -60,7 +60,23 @@ def get_me(client: TestClient, token: str | None):
 def test_valid_token_returns_principal(client):
     res = get_me(client, make_token())
     assert res.status_code == 200
-    assert res.json() == {"sub": "user_123", CLAIM: "ws_1", "role": "user"}
+    assert res.json() == {"sub": "user_123", CLAIM: "ws_1", "role": "owner"}
+
+
+@pytest.mark.parametrize(
+    ("claim", "role"),
+    [("admin", "admin"), ("member", "member"), ("user", "member"), (None, "member")],
+)
+def test_roles_from_before_workspaces_had_roles_read_as_member(client, claim, role):
+    # Tokens minted before the role claim carried "user" or nothing: least privilege.
+    res = get_me(client, make_token(role=claim))
+    assert res.status_code == 200
+    assert res.json()["role"] == role
+
+
+@pytest.mark.parametrize("claim", ["superuser", 1, ["owner"]])
+def test_unknown_roles_are_rejected(client, claim):
+    assert get_me(client, make_token(role=claim)).status_code == 401
 
 
 def test_token_without_workspace(client):
@@ -87,10 +103,9 @@ def test_token_signed_by_another_key_is_rejected(client):
         {"exp": int(time.time()) - 60},
         {"aud": "some-other-api"},
         {"iss": "https://evil.example"},
-        {"role": None},
         {"exp": None},
     ],
-    ids=["expired", "wrong-audience", "wrong-issuer", "missing-role", "missing-exp"],
+    ids=["expired", "wrong-audience", "wrong-issuer", "missing-exp"],
 )
 def test_invalid_claims_are_rejected(client, overrides):
     assert get_me(client, make_token(**overrides)).status_code == 401

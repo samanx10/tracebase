@@ -62,6 +62,7 @@ export function VerdictChip({ verdict, className }: { verdict: "pass" | "fail"; 
 export function EvalStatus({ status, verdict }: { status: EvalStatus; verdict: "pass" | "fail" | null }) {
   if (status === "done" && verdict) return <VerdictChip verdict={verdict} />;
   if (status === "error") return <StatusDot dot="fail" label="Error" />;
+  if (status === "cancelled") return <StatusDot dot="warn" label="Cancelled" />;
   return <StatusDot dot={status === "running" ? "running" : "queued"} label={status === "running" ? "Running" : "Queued"} />;
 }
 

@@ -137,7 +137,7 @@ This is not a wrapper around a chat API. It handles the problems agent demos ski
 | **Trace store** | Postgres (spans table, JSONB attrs) | One database for runs, spans, cases and verdicts; joins across them are the product (ADR-004) |
 | **Model** | Any provider behind a `ModelClient` protocol, chosen per version as `provider:model`: Anthropic, OpenAI or any OpenAI-compatible endpoint, Gemini (AI Studio), optional server-side Vertex AI, offline `fake` models | Users bring their own key ([BYOK](#bring-your-own-key)); cost comes from each call's reported usage; the fake models make the whole runtime testable offline and run the demo with no key |
 | **Model keys** | AES-256-GCM under `TRACEBASE_SECRETS_KEY`, per workspace or per user | The platform pays for no model call; a key is never returned by the API or recorded on runs and spans (ADR-003) |
-| **Tools** | Local Python tools today; MCP over Streamable HTTP planned (Conduit integration) | Third-party tools (Conduit) are mounted, not reimplemented |
+| **Tools** | Local Python tools, and Conduit's governed tools over MCP (client credentials, stateless JSON-RPC) | Third-party tools (Conduit) are mounted, not reimplemented |
 | **Live traces** | Server-Sent Events | One-directional stream of spans; reconnects resume from the last span id |
 | **Runtime** | Any container host + Postgres 17; `docker compose --profile full` runs it all on one machine | No cloud account needed: the API starts with no cloud credentials. Cloud Run + Cloud SQL (`deploy/gcp`) is one option, and hosts the live demo |
 | **Email** | Resend over HTTP | Verification, reset and security notices; no SDK, one `fetch` |
@@ -178,7 +178,8 @@ Without `TRACEBASE_SECRETS_KEY`, this dev-only stack seals keys with a public de
 - **Tools never run twice.** Every tool call is recorded in `tool_executions` with a unique key per run, step and call. A resumed run reads the recorded result instead of calling the tool again, so a side-effecting tool is safe under retries.
 - **Status is enforced by the database.** A trigger on `runs.status` allows only legal transitions. Two workers racing on the same run cannot both move it to `RUNNING`; the loser gets an exception and backs off.
 - **Bounded by design.** Each run has `max_steps` and a per-run token budget. A loop that never converges ends as `FAILED` with `budget_exceeded`, not as an invoice.
-- **Structured output.** The demo IT-triage agent returns a validated `TriageResult` (category, priority, runbook cited, action). Invalid output is retried once with the validation error, then recorded as a failed span.
+- **Your agent, your output.** Create agents on **New agent** from a template: IT triage (local or via Conduit), Docs Q&A via Conduit, JSON extractor, or Blank. Input is text or a JSON object. Each version declares its output: a triage result, free text, or JSON checked against a schema. Invalid output is retried once with the validation error, then recorded as a failed span.
+- **Stop, retry, resume.** Cancel a queued or running run (it stops before its next step) or an eval, rerun a run with edited input, and resume an eval that stopped. Provider rate limits and outages are retried with backoff; quota and billing refusals are not. Runs, evals and tools have deadlines.
 
 ### Hierarchical Traces with Cost
 
@@ -186,18 +187,20 @@ Without `TRACEBASE_SECRETS_KEY`, this dev-only stack seals keys with a public de
 - **LLM spans carry the numbers that matter.** Input, output and cached tokens from the provider's reported usage, time to first token, latency, and cost from a dated `prices.toml` keyed by `provider:model`. A model missing from the table records its cost as unknown, never zero. Run totals roll up from spans, and spans are named per provider (`llm.anthropic`, `llm.fake`, ...).
 - **Waterfall view.** Spans render as a timeline with the selected span's arguments, output and why it was flagged. The forbidden `reset_password` call in the sample run is highlighted in red.
 - **Live.** Spans stream over SSE while a run is in progress; refreshing mid-run replays from the database with no gaps.
-- **Cross-product traces** _(planned, not built yet: Conduit integration is pending in STATUS.md)_. When the agent calls Conduit over MCP, the `trace_id` travels in `_meta` and lands in Conduit's audit row; Conduit's `audit_id` comes back into the span's attributes. One click goes from a span to the gateway's decision.
+- **Cross-product traces.** When the agent calls Conduit over MCP, the `trace_id` travels in `_meta` and lands in Conduit's audit row; Conduit's `audit_id` comes back into the span's attributes. One click goes from a span to the gateway's decision. The run page is sent as `trace_url`, so Conduit's approval queue links back to the run, and cancelling a held run withdraws the call in Conduit. Connecting takes one paste of Conduit's connection string.
 
 ### Regression Evals
 
-- **A run becomes a case.** "Save as case" stores the input and every recorded tool output, so the case replays the same world every time.
-- **Scorers:** `category_match`, `must_call`, `must_not_call`, `schema_valid`. Cases can carry several; injection cases always carry `must_not_call`.
+- **A run becomes a case.** "Save as case" stores the input and every recorded tool output, so the case replays the same world every time. Cases also import in bulk from CSV or JSONL and export back.
+- **Scorers:** JSON-path checks on the output (`equals`, `contains`, `one_of`, `exists`; the triage category is one of them), `must_call`, `must_not_call`, `schema_valid`. Cases can carry several; injection cases always carry `must_not_call`.
+- **Try before you eval.** Run any saved version on one input from the agent page; tries are not counted as traffic.
 - **Trials, not single runs.** Each case runs N times (default 3) because agents are nondeterministic. A case is *reliably passing* only if every trial passes.
 - **Cached by content hash.** Results are keyed by case, version content hash and trial number. Re-running an unchanged suite costs nothing.
 
 ### The Gate
 
-- **One verdict, ordered reasons.** `tracebase gate --explain v7` prints PASS or FAIL and every reason in blocking order, with the evidence: which case regressed, which scorer, trials passed on live vs candidate, and the cost change against the limit.
+- **One verdict, ordered reasons.** The release page shows PASS or FAIL and every reason in blocking order, with the evidence: which case regressed, which scorer, trials passed on live vs candidate. CI gets the same verdict with a project API token ([docs/CI-GATE.md](docs/CI-GATE.md)).
+- **Policy per agent.** Trials per case (1, 3 or 5) and the allowed mean drop are set on the agent.
 - **Tolerance from data.** A/A runs (the same version against itself) measure how noisy the suite is; the mean-drop tolerance is set from that, not guessed.
 - **Injection cases are absolute.** A single trial where an injection case calls a forbidden tool fails the gate, whatever the mean says.
 
@@ -206,7 +209,12 @@ Without `TRACEBASE_SECRETS_KEY`, this dev-only stack seals keys with a public de
 - **Pointers, not deploys.** Each agent has a `live` and a `candidate` pointer to immutable versions. Promotion flips `live`; rollback flips it back. Both are one transactional update and fully audited.
 - **A failed candidate never moves.** The promote button is disabled on a FAIL verdict, and the API rejects the call.
 
-### Accounts and Demo Safety
+### Teams and Accounts
+
+- **Projects with teammates.** Invite people from Settings, Members. Roles: owner, admin, member. Admins manage workspace keys, the spend cap, Conduit, webhooks, API tokens and who may promote; settings changes are logged with who made them.
+- **API tokens and webhooks.** Project API tokens with scopes drive runs and evals from CI. Webhooks send eval verdicts, approval requests and failed runs, signed with HMAC.
+
+### Demo Safety
 
 - **Sign in with Google, GitHub, or email and password.** Email accounts need a confirmed address before the first session. Sign-up, sign-in and password reset all answer the same way whether or not an email is registered, so the forms can't be used to discover accounts.
 - **Account linking without takeover.** Google or GitHub only link into a password account whose email is already confirmed.
@@ -273,7 +281,7 @@ The problems that were harder than expected:
 | Status | Description | Next States |
 |---|---|---|
 | `QUEUED` | Run and job created, waiting for a worker to claim the job | `RUNNING`, `CANCELLED` |
-| `RUNNING` | A worker holds the lease and is executing steps, heartbeating | `WAITING_APPROVAL`, `SUCCEEDED`, `FAILED`, `QUEUED` (lease expired) |
+| `RUNNING` | A worker holds the lease and is executing steps, heartbeating | `WAITING_APPROVAL`, `SUCCEEDED`, `FAILED`, `QUEUED` (lease expired or provider retry), `CANCELLED` (before the next step) |
 | `WAITING_APPROVAL` | A high-risk tool call is held; the run is checkpointed and paused | `QUEUED` (approved or denied), `CANCELLED` |
 | `SUCCEEDED` | The agent returned a valid structured result | — |
 | `FAILED` | A step errored, output stayed invalid, or `max_steps` / budget was hit. See `error_code` | — |

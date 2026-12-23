@@ -1,7 +1,6 @@
 """The structured result the IT-triage agent must return, and how its text is parsed."""
 
 import json
-import re
 from typing import Literal
 
 from pydantic import BaseModel, Field, ValidationError
@@ -19,7 +18,15 @@ class InvalidOutput(Exception):
     pass
 
 
-_FENCE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL)
+def unfence(body: str) -> str:
+    """The inside of a ```json (or bare ```) fence around the whole stripped answer, or
+    the answer as it is. String operations, not a regular expression: the answer is
+    model output, and a backtracking pattern over it can take minutes on a long run of
+    whitespace."""
+    if len(body) >= 6 and body.startswith("```") and body.endswith("```"):
+        inner = body[3:-3]
+        return inner.removeprefix("json").strip()
+    return body
 
 
 def parse_triage(text: str | None) -> TriageResult:
@@ -27,13 +34,13 @@ def parse_triage(text: str | None) -> TriageResult:
     if not text or not text.strip():
         raise InvalidOutput("empty answer")
     body = text.strip()
-    fenced = _FENCE.match(body)
-    if fenced:
-        body = fenced.group(1)
+    body = unfence(body)
     try:
         data = json.loads(body)
     except json.JSONDecodeError as exc:
         raise InvalidOutput(f"not JSON ({exc.msg})") from exc
+    except RecursionError:
+        raise InvalidOutput("JSON nested too deeply") from None
     try:
         return TriageResult.model_validate(data)
     except ValidationError as exc:

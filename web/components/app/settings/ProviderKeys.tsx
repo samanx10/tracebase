@@ -1,6 +1,7 @@
 "use client";
 
-import { KeyRound } from "lucide-react";
+import { ArrowRight, KeyRound } from "lucide-react";
+import Link from "next/link";
 import { useActionState, useState } from "react";
 
 import {
@@ -15,7 +16,16 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { formatDuration, formatTimestamp } from "@/lib/format";
-import { type KeyProvider, type KeyScope, type KeySummary, MODEL_ID_HTML_PATTERN, runErrorInfo } from "@/lib/models";
+import { keyPrefixWarning, tryItHref } from "@/lib/key-hints";
+import {
+  type KeyProvider,
+  type KeyScope,
+  type KeySummary,
+  MODEL_ID_HTML_PATTERN,
+  runErrorInfo,
+  type VerifyResult,
+} from "@/lib/models";
+import { ADMIN_ONLY } from "@/lib/roles";
 import { cn } from "@/lib/utils";
 
 const SCOPES: { value: KeyScope; label: string; detail: string }[] = [
@@ -35,22 +45,44 @@ type Props = {
   keys: Partial<Record<KeyScope, KeySummary>>;
   /** Demo sessions and servers without a secrets key: show, don't edit. */
   readOnly: boolean;
+  /** Members: the workspace key is shown but only admins change it. Personal keys stay editable. */
+  workspaceLocked?: boolean;
+  /** An agent to try a working key on (the first one), or null to start a new agent. */
+  tryAgentId?: string | null;
 };
 
 /** One provider's two key slots (workspace, personal), with add/replace, verify and clear. */
-export function ProviderKeys({ provider, label, hint, verifyModel, keys, readOnly }: Props) {
+export function ProviderKeys({
+  provider,
+  label,
+  hint,
+  verifyModel,
+  keys,
+  readOnly,
+  workspaceLocked = false,
+  tryAgentId = null,
+}: Props) {
+  // Most keys are for the whole project; members can only add their own.
+  const defaultScope: KeyScope = workspaceLocked ? "personal" : "workspace";
   const [editing, setEditing] = useState(false);
   const [saved, setSaved] = useState<string | null>(null);
+  const [check, setCheck] = useState<VerifyResult | null>(null);
+  const [keyText, setKeyText] = useState("");
+  const [baseUrl, setBaseUrl] = useState("");
   const [state, action, saving] = useActionState(async (prev: SettingsState, form: FormData) => {
     const next = await saveModelKey(prev, form);
     if (next.done) {
       setEditing(false);
       setSaved(next.message ?? "Saved.");
+      setCheck(next.verify ?? null);
+      setKeyText("");
     }
     return next;
   }, { error: null });
-  const [scope, setScope] = useState<KeyScope | null>(null);
+  const [scope, setScope] = useState<KeyScope | null>(defaultScope);
+  const warning = keyPrefixWarning(provider, keyText, Boolean(baseUrl.trim()));
   const hasKey = Boolean(keys.workspace || keys.personal);
+  const choices = workspaceLocked ? SCOPES.filter((s) => s.value !== "workspace") : SCOPES;
   const replacing = scope ? keys[scope] : undefined;
 
   return (
@@ -71,7 +103,8 @@ export function ProviderKeys({ provider, label, hint, verifyModel, keys, readOnl
             scope={s.value}
             summary={keys[s.value]}
             verifyModel={verifyModel}
-            readOnly={readOnly}
+            readOnly={readOnly || (workspaceLocked && s.value === "workspace")}
+            lockedReason={!readOnly && workspaceLocked && s.value === "workspace" ? ADMIN_ONLY : null}
             onCleared={() => setSaved(null)}
           />
         ))}
@@ -89,7 +122,7 @@ export function ProviderKeys({ provider, label, hint, verifyModel, keys, readOnl
               <input type="hidden" name="provider" value={provider} />
               <fieldset className="flex flex-col gap-2">
                 <legend className="mb-2 text-13 text-fg">Who can use this key</legend>
-                {SCOPES.map((s) => (
+                {choices.map((s) => (
                   <label
                     key={s.value}
                     className={cn(
@@ -127,8 +160,16 @@ export function ProviderKeys({ provider, label, hint, verifyModel, keys, readOnl
                   required
                   minLength={8}
                   maxLength={1000}
+                  value={keyText}
+                  onChange={(event) => setKeyText(event.target.value)}
+                  aria-describedby={warning ? `${provider}-key-warning` : undefined}
                   className="font-mono"
                 />
+                {warning ? (
+                  <p id={`${provider}-key-warning`} className="text-xs text-warn">
+                    {warning}
+                  </p>
+                ) : null}
               </div>
               {provider === "openai" ? (
                 <div className="flex flex-col gap-1.5">
@@ -140,7 +181,8 @@ export function ProviderKeys({ provider, label, hint, verifyModel, keys, readOnl
                     name="base_url"
                     type="url"
                     placeholder="https://api.openai.com/v1"
-                    defaultValue={replacing?.base_url ?? ""}
+                    value={baseUrl}
+                    onChange={(event) => setBaseUrl(event.target.value)}
                     aria-describedby="openai-base-url-hint"
                     className="font-mono"
                   />
@@ -150,6 +192,24 @@ export function ProviderKeys({ provider, label, hint, verifyModel, keys, readOnl
                   </p>
                 </div>
               ) : null}
+              {provider === "openai" && baseUrl.trim() ? (
+                <div className="flex flex-col gap-1.5">
+                  <label htmlFor="openai-verify-model" className="text-13 text-muted">
+                    Model to check with <span className="text-dim">(optional)</span>
+                  </label>
+                  <Input
+                    id="openai-verify-model"
+                    name="model"
+                    placeholder="a model id this endpoint serves"
+                    pattern={MODEL_ID_HTML_PATTERN}
+                    title="The model id this endpoint serves"
+                    className="font-mono"
+                  />
+                </div>
+              ) : null}
+              <p className="text-xs text-dim">
+                Saving checks the key with one tiny request (a few tokens) to {label}, billed to that key.
+              </p>
               <p role="alert" className="text-sm text-danger empty:hidden">
                 {state.error}
               </p>
@@ -169,7 +229,9 @@ export function ProviderKeys({ provider, label, hint, verifyModel, keys, readOnl
                 onClick={() => {
                   setEditing(true);
                   setSaved(null);
-                  setScope(null);
+                  setCheck(null);
+                  setScope(defaultScope);
+                  setBaseUrl(keys[defaultScope]?.base_url ?? "");
                 }}
               >
                 {hasKey ? "Add or replace a key" : "Add a key"}
@@ -179,9 +241,49 @@ export function ProviderKeys({ provider, label, hint, verifyModel, keys, readOnl
               </p>
             </div>
           )}
+          {!editing && check ? <SavedCheck provider={provider} result={check} tryAgentId={tryAgentId} /> : null}
         </div>
       )}
     </article>
+  );
+}
+
+/** The check run right after saving, and where to go next when the key works. */
+function SavedCheck({
+  provider,
+  result,
+  tryAgentId,
+}: {
+  provider: KeyProvider;
+  result: VerifyResult;
+  tryAgentId: string | null;
+}) {
+  const failed = result.ok ? null : runErrorInfo(result.code);
+  return (
+    <div role="status" className="mt-3 flex flex-col gap-2 text-xs wrap-anywhere">
+      {result.ok ? (
+        <>
+          <StatusDot
+            dot="pass"
+            label={`Works. ${result.model} answered${result.latency_ms === undefined ? "" : ` in ${formatDuration(result.latency_ms)}`}.`}
+          />
+          <Button asChild size="sm" variant="secondary" className="self-start">
+            <Link href={tryItHref(provider, tryAgentId)}>
+              Try it in a new version
+              <ArrowRight aria-hidden="true" />
+            </Link>
+          </Button>
+        </>
+      ) : (
+        <>
+          <StatusDot dot="fail" label={failed ? `Saved, but ${failed.title.toLowerCase()}` : "Saved, but the check failed"} />
+          <p className="text-muted">
+            {result.message}
+            {result.code ? <code className="ml-2 font-mono text-dim">{result.code}</code> : null}
+          </p>
+        </>
+      )}
+    </div>
   );
 }
 
@@ -191,6 +293,7 @@ function KeySlot({
   summary,
   verifyModel,
   readOnly,
+  lockedReason,
   onCleared,
 }: {
   provider: KeyProvider;
@@ -198,6 +301,8 @@ function KeySlot({
   summary: KeySummary | undefined;
   verifyModel: string | null;
   readOnly: boolean;
+  /** Why this slot is read-only for the caller, shown in place of its buttons. */
+  lockedReason: string | null;
   onCleared: () => void;
 }) {
   const [confirming, setConfirming] = useState(false);
@@ -259,6 +364,8 @@ function KeySlot({
               Clear
             </Button>
           </div>
+        ) : lockedReason ? (
+          <p className="text-xs text-dim">{lockedReason}</p>
         ) : null}
       </div>
 

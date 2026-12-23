@@ -90,11 +90,146 @@ The signed-in app is built from shadcn/ui components (`web/components/ui/`) them
 ## Checks
 
 ```bash
+scripts/check-shared-auth.sh   # sign-in code shared with Conduit (CONDUIT_DIR, default ../conduit)
+scripts/docs-lint.sh           # fenced shell blocks marked "# ci-check" in the docs
 cd web && pnpm lint && pnpm next typegen && pnpm tsc --noEmit && pnpm test && pnpm build
 cd api && uv run ruff check . && uv run ruff format --check . && uv run pyright && uv run pytest
 ```
 
-CI runs the same on every push (`.github/workflows/ci.yml`). Deploying: [`DEPLOYMENT.md`](DEPLOYMENT.md).
+CI runs the same on every push (`.github/workflows/ci.yml`). The web tests include
+`lib/workspace-sql.test.ts`, which uses the dev Postgres on 127.0.0.1:15432
+(`WEB_TEST_DATABASE_URL` overrides; it is skipped when unreachable). Deploying:
+[`DEPLOYMENT.md`](DEPLOYMENT.md).
+
+## Shared auth with Conduit
+
+The files in `scripts/shared-auth.lock` are either `shared` (byte-identical to Conduit's
+copy) or `tracked` (they differ on purpose; the note says how). After porting a Conduit
+change, or consciously skipping it, run `scripts/check-shared-auth.sh --update` and commit
+the lock. CI has no Conduit checkout, so it checks only Tracebase's shared copies.
+`web/lib/email.ts` is still `tracked`: it reads `EMAIL_LOG_LINKS`, not Conduit's
+`EMAIL_LOG_ONLY`.
+
+## Projects, members and roles
+
+A project is a Better Auth organization. `pnpm auth:migrate` runs Better Auth's migration
+(`organization`, `member`, `invitation`, `session.activeOrganizationId`) and then
+`web/scripts/migrate-workspaces.ts`, which turns every legacy `user.workspaceId` into an
+organization with the same id (so all API rows keep working) and makes its user the
+owner. It is idempotent, and sign-in adopts a missed one lazily.
+
+Every token carries `role` (`owner`, `admin`, `member` or `demo`) from the active
+membership. Members run, build and evaluate, and keep their own personal keys. Admins and
+the owner also manage people, workspace keys, the spend cap, the Conduit connection,
+webhooks, API tokens and release access (Settings, "Release access": members may promote
+and roll back, default off). Invite people from Settings, Members; invitations expire
+after 7 days. Removing someone takes effect within 15 minutes (the JWT lifetime). Admin
+changes to settings are in Settings, Activity (`GET /settings/events`); member changes
+happen in Better Auth and are not in that log.
+
+## API tokens
+
+Settings, API tokens (admins). A token is `tbk_<16 hex>_<43 chars>`, shown once, stored as
+sha256, and expires after 90 days by default. Scopes: `read` (every GET), `runs:write`
+(start and control runs), `evals:write` (versions, cases, evals, promote, rollback) and
+`admin` (everything a token may do, including agent and settings writes). Tokens can never
+manage tokens or decide approvals. A new write route is refused to tokens until a line in
+`TOKEN_ROUTES` (`api/app/token_auth.py`) and a row in `api/tests/test_authz_matrix.py` say
+otherwise; that test fails for any route missing from its table. Gate a pull request on
+the regression gate with a token: [CI-GATE.md](CI-GATE.md).
+
+## Agents, inputs and outputs
+
+**New agent** (`/app/agents/new`) starts from a template: IT triage (local tools or via
+Conduit), Docs Q&A via Conduit, JSON extractor, or Blank. Each carries a prompt, tools, an
+output preset, a sample input and optional starter cases. The short name gets a `-2`,
+`-3`... suffix when taken; an explicit taken one is 409 `slug_taken`.
+
+- Run input is text or a JSON object: `POST /agents/{id}/runs {input}` (`ticket` is the
+  original name for text). Text sent to a triage version is stored as `{"ticket": ...}`,
+  everything else as `{"input": ...}`.
+- Each version declares its output (`output_schema`): `triage` (the default, stored as
+  NULL), `text` (any non-empty text) or `json` (checked against a JSON Schema). Versions
+  without a contract keep their old content hash.
+- Cases check JSON paths on the output (`{checks: [{path, op, value}], must_call,
+  must_not_call}`, ops `equals`, `contains`, `one_of`, `exists`); a legacy
+  `expected_category` is one `equals` check.
+- **Try a version:** `version_id` on a run makes it a playground run (`playground=true`),
+  shown as "Try", left out of metrics and live counts. A rerun of a try stays a try.
+- **Cases in bulk:** `POST /agents/{id}/cases/import` (format `jsonl`, `csv` or `lines`,
+  at most 500 rows, `dry_run`, a per-row report) and `GET /agents/{id}/cases/export.jsonl`,
+  which round-trips through import. `PATCH /agents/{id}/cases/{case_id}` edits name and
+  expectations and stales passing gates. A run from an older version can be saved as an
+  input-only case.
+- **Release policy** per agent: `{trials: 1|3|5, tolerance: 0..0.5}`, copied into each eval.
+- `PATCH /agents/{id}` renames, sets the sample input or release policy, archives or
+  restores. An archived agent refuses new runs, versions and evals with 409
+  `agent_archived` and is hidden from lists and metrics.
+- `Idempotency-Key` on run, eval and version creation: a replay returns the first result
+  (`replayed: true`); the same key with a different body is 409 `idempotency_key_reused`.
+  The web sends one per submit.
+
+## Cancel, rerun and resume
+
+- `POST /runs/{id}/cancel`: queued work cancels at once; a running run stops before its
+  next model turn or tool batch (`cancel_requested_at` until then) and its spans close; a
+  held run is cancelled and its approvals are marked cancelled. A Conduit hold is
+  withdrawn in Conduit (see "Conduit tools").
+- `POST /runs/{id}/rerun {version: "same"|"live", input?}` runs it again, optionally with
+  edited input ("Edit and run").
+- `POST /evals/{id}/cancel` and `POST /evals/{id}/resume`. Resume works from `error` or
+  `cancelled` and keeps scored trials. New eval status `cancelled`.
+- **Retries:** provider 429s, 5xx responses and timeouts hand the job back with backoff
+  (5, 15, 30, 60, 120, 300 s, raised to Retry-After and capped at
+  `RETRY_MAX_DELAY_SECONDS`), up to `RUN_MAX_RETRIES` (3) or `EVAL_MAX_RETRIES` (10). A paid
+  call whose usage is unknown is not retried within a run. An eval re-runs only the
+  interrupted trial, in a fresh run, and keeps scored trials. Quota and billing refusals
+  (`model_quota_exceeded`) are terminal.
+- **Deadlines:** `RUN_DEADLINE_SECONDS` (900, `run_deadline_exceeded`),
+  `EVAL_DEADLINE_SECONDS` (7200) and `TOOL_TIMEOUT_SECONDS` (30, `tool_timeout`; sync tools
+  run in a thread that can't be killed, so it finishes in the background).
+- **Fairness and quotas:** a soft cap of `PROJECT_MAX_RUNNING` (2) jobs per project while
+  others wait, a backlog cap (`PROJECT_MAX_QUEUED`, 50) and a token bucket on creation;
+  over either is 429 `quota_exceeded` with `Retry-After`. Trials within an eval run
+  `EVAL_CONCURRENCY` (4) at a time. Per-project overrides: `GET/PUT /settings/runtime`.
+- `GET /runs` filters by `agent_id`, `status` (repeatable), `error_code`, `version_id`, `q`
+  (input and output text) and `since`, pages with `before` and returns
+  `{runs, total, next_cursor}`. `/app/runs` uses it. `GET /approvals` pages with `after`.
+
+## Replay policy
+
+A recorded call is matched exactly (same step and index) or by the same tool and arguments
+anywhere in the recording. A low-risk local tool with no recording runs live, and the gate
+lists it as "Ran live (no matching recording)" (a change, not a blocker). High-risk and
+Conduit tools with no recording fail with `replay_mismatch`. "Low risk" means a tool is
+safe to retry and safe to run live during replay. Tools that take a context get
+`ToolContext.idempotency_key` (stable per run, step and call index) to pass downstream.
+
+## Webhooks
+
+Settings, Webhooks (admins; needs `TRACEBASE_SECRETS_KEY`). Events: `eval.finished`,
+`approval.requested` and `run.failed`. Each delivery is a POST of JSON with headers
+`X-Tracebase-Event`, `X-Tracebase-Delivery` and
+`X-Tracebase-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, "<t>.<body>")>`. Delivery is
+at least once, so receivers de-duplicate on the delivery id and reject stale `t` values.
+Backoff is 10 s, 30 s, 2 m, 10 m, 30 m, 1 h and 3 h, then the delivery fails. "Send test"
+posts one `webhook.test` event at once. Loopback and private URLs need
+`WEBHOOK_URL_ALLOW_PRIVATE=true` (compose sets it).
+
+## Operations
+
+- `/readyz` is for load balancers: database, pending migrations, listener, worker
+  (`ok | stalled | disabled`), queue depth and the oldest queued job; 503 when not ready.
+- The API refuses to start while migrations are pending, unless
+  `ALLOW_PENDING_MIGRATIONS=true`.
+- Logs are JSON by default with `request_id`, `job_id`, `run_id` and `eval_id`; set
+  `LOG_FORMAT=text` locally. Every response carries `X-Request-ID`.
+- Progress streams end after `SSE_MAX_LIFETIME_SECONDS` (900) with `event: reauth`; the
+  browser reconnects. `SSE_MAX_STREAMS_PER_USER` (10) per API process.
+- Optional retention: `RUN_RETENTION_DAYS` (or the project setting) deletes finished
+  traffic runs older than that, never runs referenced by eval cases or results.
+- Keyboard: Ctrl/Cmd+K opens the command palette; `g o`, `g r`, `g m`, `g s` go to
+  Overview, Runs, Metrics and Settings.
 
 ## Runtime limits
 
@@ -129,8 +264,9 @@ Apply migrations through 006 before starting the API. Migration 005 snapshots
 completed tool executions for existing cases linked to a source run. New cases
 require a finished run. A snapshot is independent of the source after saving.
 Both eval versions replay recorded successes and errors at the same model step
-and call index when tool name and arguments match. A missing or different call
-at a requested position fails the run with `replay_mismatch` and blocks promotion.
+and call index when tool name and arguments match (or the same tool and arguments
+elsewhere in the recording, see "Replay policy"). A missing or different high-risk
+or Conduit call fails the run with `replay_mismatch` and blocks promotion.
 A case with no recorded calls cannot invoke a tool. Seeded cases have no snapshot
 and still run the local tools. Old runs without execution records cannot supply
 missing results. Save a fresh run if the original predates execution recording.
@@ -264,11 +400,12 @@ installations. This migration has only been exercised on isolated local database
    simulated request. Denial passes a not_approved result to the next turn.
    Cancellation stops the entire run. No account changes or credentials are involved.
 
-GET /approvals returns the oldest 100 pending items and the total. GET /runs/{id}
+GET /approvals returns pending items oldest first with the total, paged with an
+`after` cursor (`next_cursor`). GET /runs/{id}
 includes the decision history. POST /runs/{id}/approvals/{approval_id} accepts
 a decision of approved, denied or cancelled. The first decision wins. Repeated
 decisions return 409. Reviewers must belong to the same project. Demo sessions
-can only decide their own requests. There is no separate reviewer role. Pending
+can only decide their own requests. API tokens can never decide. Pending
 requests expire under the policy below.
 
 Each request saves the checkpoint and releases the worker lease in one transaction.
@@ -297,8 +434,10 @@ recorded usage and close unfinished eval child runs and their spans.
 Remove a case from the agent page using Remove case and Confirm removal. The API
 also accepts DELETE /agents/{agent_id}/cases/{case_id}. Historical frozen eval
 evidence stays available, but previous passing evaluations containing the removed
-case become stale. Run a new evaluation before promotion. Saving a run from an
-older live version returns 409. Re-run the ticket on the current version instead.
+case become stale. Run a new evaluation before promotion. A run from an older
+version can only be saved input-only (its tool recordings don't match live); without
+that choice the API returns 409 `older_version`. A run with a temporary Conduit
+failure (`conduit_transient`) can't be saved with its recordings: run it again.
 
 ## Model-call deadline
 
@@ -306,9 +445,9 @@ MODEL_CALL_TIMEOUT_SECONDS bounds the complete asynchronous generation operation
 including token counting and stream collection. Default 120, permitted range
 greater than zero up to 3600 seconds. Timeout cancels generation and fails a run
 with model_timeout. Evaluation timeouts interrupt the eval without a verdict.
-Ambiguous paid calls retain their budget reservation. No automatic provider retry
-is implied, and tool calls have no separate deadline. Live Gemini validation is
-still pending.
+Ambiguous paid calls retain their budget reservation. Timeouts are retried like
+other provider errors (see "Cancel, rerun and resume"), and tool calls have their
+own `TOOL_TIMEOUT_SECONDS`. Live Gemini validation is still pending.
 
 
 ## Unknown usage after interruption
@@ -358,29 +497,62 @@ Paid reservation refusal uses spend_cap and interrupts an eval without a verdict
 An interrupted paid call with exhausted uncertain allowance uses usage_unknown
 and also interrupts the eval. Adapter BudgetExceeded means generation did not
 consume tokens, so its monetary reservation and dispatch allowance are released.
-Provider refusal classification and transient provider retries remain pending.
+Transient provider errors retry with backoff; provider refusal classification remains
+pending.
 
 ## Conduit tools
 
-Phase 5 (plan: `docs/PHASE-5-PLAN.md`; Conduit's side: its `docs/TRACEBASE.md`).
+Phase 5 and 8 (plans: `docs/PHASE-5-PLAN.md`, `docs/phase-8/PLAN.md`; Conduit's side: its
+`docs/TRACEBASE.md`; terms: `docs/GLOSSARY.md`).
 
 - **Both products locally:** `deploy/joint/up.sh` builds and starts Conduit (`../conduit`, or
   `CONDUIT_DIR`) and Tracebase with their compose `full` profiles, and waits for all four
   services. Dev keys are generated once into `deploy/joint/.joint.env` (git-ignored).
   `deploy/joint/up.sh seed <tenant>` creates a Conduit agent with grants and prints its
   credentials once. `deploy/joint/down.sh [-v]` stops both.
-- **Connect:** Settings → Conduit. From the API container, the gateway is
-  `http://host.docker.internal:8001`; the web URL `http://localhost:3001` is used for links
-  only. Private gateway URLs need `CONDUIT_URL_ALLOW_PRIVATE=true` (set in compose).
+- **Connect:** in Conduit, Agents → "Tracebase" preset → Copy connection string
+  (`conduit-connect:v1:...`), then paste it in Tracebase, Settings → Conduit (or open
+  `<TRACEBASE_WEB>/app/settings#conduit=<string>`: the secret stays in the URL fragment and
+  is parsed in the browser). Save tests first (token and tools/list) and names the field
+  at fault; "Save anyway" skips the test. A gateway URL ending in `/mcp` or `/oauth/token`
+  is trimmed; other paths and queries are refused. From the API container the gateway is
+  `http://host.docker.internal:8001` ("localhost" means the Tracebase server). Private
+  gateway URLs need `CONDUIT_URL_ALLOW_PRIVATE=true` (set in compose). Settings shows the
+  connection's health ("credentials rejected 3 min ago") from Test and from run-time
+  failures. The secret is optional on update (the stored one is kept).
+- **Per-agent identity:** an agent can use its own Conduit agent (agent page, Conduit,
+  "Use a dedicated Conduit agent"); otherwise it uses the workspace's. `GET
+  /agents/{id}/conduit/drift` and "Refresh" show and fix tool specs that changed since a
+  version froze them. The specs are part of the version's content hash (older versions
+  keep theirs) and of the eval cache key.
+- **Context for approvers:** every call sends `_meta.trace_url` (the run page, from
+  `TRACEBASE_WEB_URL`), `caller {product, agent, version}` and an `idempotency_key`, so
+  Conduit's approval queue links back to the run.
+- **Cancel withdraws:** cancelling a held run calls Conduit's `withdraw_call`;
+  `withdraw_state` is pending, done or failed, and the poller retries pending ones. On
+  Disconnect (confirm shows the held-run count) each held call gets one withdraw attempt
+  and the run resumes with a `conduit_disconnected` tool error.
+- **Fast resume:** the run page calls `POST /runs/{id}/conduit/refresh` when it becomes
+  visible and from "Check Conduit now"; while it is open, polling backs off at most to 15
+  s. Polls run 5 at a time with a 5 s timeout each.
+- **Resilience:** low-risk Conduit tools retry connect errors, 502, 503 and 504 three times
+  with jitter; high-risk ones retry only connect errors before the request was sent. 429
+  and 503 honour Retry-After up to 5 s (`conduit_rate_limited`). Not granted is 409
+  `conduit_not_granted` with the missing tools and a link to Conduit's grants page.
 - **Names:** versions store `conduit.<tool>`; models, spans, tool executions, cases and
   approvals use `conduit__<tool>` (providers reject dots). The UI shows the dotted form.
 - **Held calls:** `approvals.source = 'conduit'`, polled by the worker (`app/conduit/holds.py`).
   Tracebase's approve and deny buttons refuse them; cancelling the run is allowed.
-- **Tests:** `tests/test_conduit.py` uses a stand-in gateway. The live story against a real
-  gateway: `CONDUIT_LIVE=<json with url, client_id, client_secret, admin_token> uv run pytest
-  tests/test_conduit_live.py`.
+- **Tests:** `tests/test_conduit.py` uses a stand-in gateway, and
+  `tests/test_conduit_contract.py` replays Conduit's golden MCP fixtures
+  (`api/tests/contracts/conduit-mcp/`, copied by `scripts/sync-conduit-contracts.sh`; CI
+  checks they haven't drifted). The live story against a real gateway:
+  `CONDUIT_LIVE=<json with url, web_url, client_id, client_secret, agent_id, admin_token>
+  uv run pytest tests/test_conduit_live.py`; `deploy/joint/up.sh seed acme` and
+  `deploy/joint/up.sh token acme` print those values as JSON. It also runs in
+  `.github/workflows/joint.yml` (scheduled and manual).
 - **Latency:** `uv run python -m benchmarks.conduit_latency --client-id … --client-secret …`
   (same client as the run loop; per-stage timings read from Conduit's audit rows). Calls
-  are paced at `--per-minute 100` so the gateway's default limit (120/min, burst 20)
-  never refuses one. An agent for it: `docker exec conduit-p5-gateway-1 seed-agent
-  -tenant <workspace> -grants search_documents` (prints the secret once).
+  are paced at `--per-minute 100`, under the gateway's default limit
+  (`AGENT_RATE_PER_MINUTE` 300, `AGENT_RATE_BURST` 60). An agent for it:
+  `deploy/joint/up.sh seed <workspace> search_documents` (prints the secret once).

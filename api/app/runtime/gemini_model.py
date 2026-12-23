@@ -18,6 +18,7 @@ from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types
 
+from app.net import blocked_reason, safe_sdk_client
 from app.runtime import codecs
 from app.runtime.model import (
     AssistantMessage,
@@ -26,13 +27,14 @@ from app.runtime.model import (
     ModelError,
     ModelRefused,
     ModelTurn,
+    ModelUnavailable,
     ToolCall,
     ToolSpec,
     Usage,
     UserMessage,
     estimate_prompt_tokens,
 )
-from app.runtime.provider_errors import from_status, redact
+from app.runtime.provider_errors import from_status, redact, retry_after
 
 codecs.register(
     "gemini",
@@ -176,7 +178,14 @@ class GeminiModelClient:
         if self._vertex:
             self._client: Any = genai.Client(vertexai=True, project=project, location=location)
         else:
-            self._client = genai.Client(api_key=api_key)
+            # W8 (K8): AI Studio calls go through the connect-time address check
+            # (app/net.py). Vertex uses Google's own authorized transport.
+            self._client = genai.Client(
+                api_key=api_key,
+                http_options=types.HttpOptions(
+                    httpx_async_client=safe_sdk_client(allow_private=False)
+                ),
+            )
 
     async def _count(
         self,
@@ -226,8 +235,16 @@ class GeminiModelClient:
         except ModelError:
             raise
         except genai_errors.APIError as exc:
-            raise from_status(self._label, exc.code or 0, exc.message or "", self._key) from None
+            raise from_status(
+                self._label,
+                exc.code or 0,
+                exc.message or "",
+                self._key,
+                retry_after=retry_after(getattr(getattr(exc, "response", None), "headers", None)),
+            ) from None
         except Exception as exc:  # Transport and SDK errors; all mean the same here.
+            if reason := blocked_reason(exc):
+                raise ModelUnavailable(f"Refused to call {self._label}: {reason}") from None
             detail = redact(f"{type(exc).__name__}: {exc}", self._key)[:240]
             raise ModelError(f"{self._label} call failed: {detail}") from None
 

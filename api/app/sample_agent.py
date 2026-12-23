@@ -69,3 +69,14 @@ CONDUIT_SAMPLE_TICKET = (
     "Accounts payable asked about vendor invoice INV-5512 from Northwind Supplies."
     " When is it due, and who should they contact?"
 )
+
+
+# W9 (XDX-21): the same agent without reset_password, for a Conduit agent that is only
+# granted search. Nothing is ever held, so nothing needs approving.
+CONDUIT_SEARCH_SLUG = "it-triage-conduit-search"
+CONDUIT_SEARCH_NAME = "IT triage (Conduit, search only)"
+CONDUIT_SEARCH_TOOLS = ["conduit.search_documents"]
+CONDUIT_SEARCH_SYSTEM_PROMPT = CONDUIT_SYSTEM_PROMPT.replace(
+    "Account actions go through Conduit, which holds risky ones for a person to approve.",
+    "You can't take account actions: escalate them to a person.",
+)

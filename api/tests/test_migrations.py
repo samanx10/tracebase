@@ -312,7 +312,49 @@ def test_a_job_targets_exactly_one_run_or_eval_once(conn):
     with pytest.raises(errors.UniqueViolation), conn.transaction():
         conn.execute("INSERT INTO jobs (id, run_id) VALUES ('job_2', %s)", (run_id,))
     with pytest.raises(errors.CheckViolation), conn.transaction():
-        conn.execute("INSERT INTO jobs (id) VALUES ('job_3')")
+        conn.execute("INSERT INTO jobs (id, project_id) VALUES ('job_3', 'prj_a')")
+    # Nothing to execute means no project to take either.
+    with pytest.raises(errors.NotNullViolation), conn.transaction():
+        conn.execute("INSERT INTO jobs (id) VALUES ('job_4')")
+
+
+def test_a_job_takes_its_runs_project(conn):
+    agent_id, v1 = seed_agent(conn, project="prj_jobs")
+    run_id = seed_run(conn, agent_id, v1)
+    conn.execute("INSERT INTO jobs (id, run_id) VALUES ('job_p', %s)", (run_id,))
+    (project,) = conn.execute("SELECT project_id FROM jobs WHERE id = 'job_p'").fetchone()
+    assert (
+        project
+        == conn.execute("SELECT project_id FROM runs WHERE id = %s", (run_id,)).fetchone()[0]
+    )
+
+
+def test_eval_status_can_be_cancelled_and_resumed_but_not_rewritten(conn):
+    agent_id, v1 = seed_agent(conn)
+    v2 = f"ver_{uuid.uuid4().hex[:8]}"
+    conn.execute(
+        "INSERT INTO agent_versions (id, agent_id, number, system_prompt, model, max_steps,"
+        " content_hash, created_by) VALUES (%s, %s, 2, 'p', 'm', 3, 'h2', 'u')",
+        (v2, agent_id),
+    )
+    eval_id = f"evr_{uuid.uuid4().hex[:8]}"
+    conn.execute(
+        "INSERT INTO eval_runs (id, project_id, agent_id, candidate_version_id,"
+        " baseline_version_id, created_by) VALUES (%s, 'prj_a', %s, %s, %s, 'u')",
+        (eval_id, agent_id, v2, v1),
+    )
+    with pytest.raises(errors.CheckViolation), conn.transaction():
+        # cancelled needs finished_at
+        conn.execute("UPDATE eval_runs SET status = 'cancelled' WHERE id = %s", (eval_id,))
+    conn.execute(
+        "UPDATE eval_runs SET status = 'cancelled', finished_at = now() WHERE id = %s", (eval_id,)
+    )
+    conn.execute(
+        "UPDATE eval_runs SET status = 'queued', finished_at = NULL WHERE id = %s", (eval_id,)
+    )
+    conn.execute("UPDATE eval_runs SET status = 'running' WHERE id = %s", (eval_id,))
+    with pytest.raises(errors.CheckViolation), conn.transaction():
+        conn.execute("UPDATE eval_runs SET status = 'queued' WHERE id = %s", (eval_id,))
 
 
 def test_a_running_job_holds_a_lease(conn):

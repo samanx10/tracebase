@@ -17,7 +17,7 @@ from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
 from app import worker
-from app.auth import Principal, current_principal
+from app.auth import Principal, current_principal, parse_role
 from app.config import Settings, get_settings
 from app.migrate import migrate
 from app.server import create_app
@@ -56,13 +56,23 @@ class Caller:
     """Mutable stand-in for the verified JWT principal."""
 
     def __init__(self) -> None:
-        self.principal = Principal(sub=f"user_{uuid.uuid4().hex[:6]}", role="user", workspace=None)
+        self.principal = Principal(sub=f"user_{uuid.uuid4().hex[:6]}", role="owner", workspace=None)
 
     def act_as(
-        self, *, project: str | None, role: str = "user", sub: str | None = None
+        self, *, project: str | None, role: str = "owner", sub: str | None = None
     ) -> Principal:
-        self.principal = Principal(sub=sub or self.principal.sub, role=role, workspace=project)
+        # The same normalisation a verified token gets ("user" is a pre-role token: member).
+        self.principal = Principal(
+            sub=sub or self.principal.sub, role=parse_role(role), workspace=project
+        )
         return self.principal
+
+
+@pytest.fixture(autouse=True)
+def serial_evals(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Eval trials one at a time, as they were before concurrency: most tests play back
+    scripted model turns in order. Concurrency has its own tests (test_run_control.py)."""
+    monkeypatch.setattr(get_settings(), "eval_concurrency", 1)
 
 
 @pytest.fixture
@@ -85,6 +95,18 @@ def client(api_db: str, caller: Caller) -> Iterator[TestClient]:
     # Jobs a test left queued (e.g. the demo-cap test) must not run in the next test.
     with psycopg.connect(api_db, autocommit=True) as conn:
         conn.execute("DELETE FROM jobs")
+
+
+@pytest.fixture
+def no_preflight(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Starts runs and evals without the model-key preflight (409 model_key_missing),
+    for tests of what the runtime does when a key or client goes missing later."""
+    from app import run_guards
+
+    async def nothing_wrong(*_args: object) -> None:
+        return None
+
+    monkeypatch.setattr(run_guards, "model_problem", nothing_wrong)
 
 
 def drain(client: TestClient) -> int:

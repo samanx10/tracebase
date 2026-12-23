@@ -1,13 +1,18 @@
 """Park a job before starting a high-risk call. Only its exact checkpoint may resume."""
 
+import logging
+
 from psycopg.types.json import Jsonb
 
+from app import notify
 from app.config import get_settings
 from app.db import DbConn, DbPool, new_id
 from app.queue import Lease, fenced
 from app.runtime import checkpoint
 from app.runtime.model import ToolCall
-from app.runtime.termination import run_totals
+from app.runtime.termination import cancel_requested, run_totals
+
+log = logging.getLogger(__name__)
 
 
 class ApprovalPending(Exception):
@@ -35,13 +40,20 @@ async def review(
                 raise ValueError("Approval does not match the pending call")
             return {"approval": row["decision"], "approval_id": row["id"]}
 
+        # A cancel that arrived since the loop last checked: stop instead of asking a
+        # person to approve a call nobody will run. (The cancel holds the job row while
+        # it decides, so it either sees this run parked or this sees the request.)
+        if await cancel_requested(conn, run_id):
+            return {"approval": "cancelled"}
+
         # Earlier calls in a multi-call turn may already have returned.
         await checkpoint.save(conn, run_id, cp)
+        approval_id = new_id("apr")
         await conn.execute(
             "INSERT INTO approvals (id,run_id,step,call_index,tool,args,expires_at)"
             " VALUES (%s,%s,%s,%s,%s,%s,now()+%s*interval '1 second')",
             (
-                new_id("apr"),
+                approval_id,
                 run_id,
                 cp.step,
                 index,
@@ -53,6 +65,7 @@ async def review(
             ),
         )
         await park_job(conn, lease, run_id)
+        await notify.approval_requested(conn, approval_id)
     raise ApprovalPending
 
 
@@ -98,7 +111,11 @@ async def cancel_waiting(conn: DbConn, run_id: str, reason: str) -> None:
 
 
 async def expire_pending(pool: DbPool) -> int:
-    async with pool.connection() as conn:
+    """Expires due approvals and cancels their runs. Each row commits on its own
+    savepoint: a row whose run is no longer waiting (an inconsistency, or a race with a
+    cancel) is marked expired and skipped with a warning, instead of rolling back, and
+    then blocking, every other expiry."""
+    async with pool.connection() as conn, conn.transaction():
         cur = await conn.execute(
             # Conduit's holds expire in Conduit; app/conduit/holds.py polls them.
             "SELECT id,run_id FROM approvals WHERE decision='pending' AND source='tracebase'"
@@ -107,10 +124,21 @@ async def expire_pending(pool: DbPool) -> int:
         )
         rows = await cur.fetchall()
         for row in rows:
-            await conn.execute(
+            expire = (
                 "UPDATE approvals SET decision='expired',decided_by='system',decided_at=now()"
-                " WHERE id=%s",
-                (row["id"],),
+                " WHERE id=%s"
             )
-            await cancel_waiting(conn, row["run_id"], "approval_expired")
+            try:
+                async with conn.transaction():
+                    await conn.execute(expire, (row["id"],))
+                    await cancel_waiting(conn, row["run_id"], "approval_expired")
+            except Exception:
+                log.warning(
+                    "approval %s expired but run %s wasn't waiting for it; marked expired only",
+                    row["id"],
+                    row["run_id"],
+                    exc_info=True,
+                )
+                async with conn.transaction():
+                    await conn.execute(expire, (row["id"],))
         return len(rows)

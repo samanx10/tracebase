@@ -43,9 +43,52 @@ verification and reset links to `docker compose logs web`; never set it in produ
 | `DEMO_DAILY_BUDGET_USD` | no | Daily ceiling for server-funded (Vertex) calls only. BYOK calls are never charged to it |
 | `LEGACY_GEMINI_PROVIDER` | no | `auto` (default): versions saved as `gemini-*` run on Vertex when `GOOGLE_CLOUD_PROJECT` is set, else on the user's Gemini key |
 | `WORKER_ENABLED`, `WORKER_CONCURRENCY`, `RUN_TOKEN_BUDGET`, `MODEL_CALL_TIMEOUT_SECONDS` | no | See `api/app/config.py` |
+| `TRACEBASE_WEB_URL` | no | Base of the run link sent to Conduit with every call (`<url>/app/runs/<id>` as `_meta.trace_url`). Unset falls back to `AUTH_ISSUER`; set it wherever the web app isn't at that address |
+| `CONDUIT_URL_ALLOW_PRIVATE` | no | `true` lets a project connect to a Conduit gateway on a private or loopback address. Local only |
+| `WEBHOOK_URL_ALLOW_PRIVATE` | no | `true` allows loopback and private webhook URLs. Local only. Webhooks also need `TRACEBASE_SECRETS_KEY` (it seals their signing secrets) |
+| `WEBHOOK_TIMEOUT_SECONDS`, `WEBHOOK_MAX_ATTEMPTS` | no | 10 s per delivery; 8 attempts (10 s, 30 s, 2 m, 10 m, 30 m, 1 h, 3 h), then the delivery is marked failed |
+| `RUN_DEADLINE_SECONDS`, `EVAL_DEADLINE_SECONDS`, `TOOL_TIMEOUT_SECONDS` | no | 900, 7200 and 30. A run past its deadline fails with `run_deadline_exceeded`; an eval past its deadline errors (resumable); a tool call past its timeout fails the run with `tool_timeout`. Deadlines count from each claim |
+| `RUN_MAX_RETRIES`, `EVAL_MAX_RETRIES`, `RETRY_MAX_DELAY_SECONDS` | no | 3, 10 and 300. Provider 429s, 5xx and timeouts hand the job back with backoff (raised to `Retry-After`, capped). Quota and billing refusals are never retried |
+| `PROJECT_MAX_RUNNING`, `PROJECT_MAX_QUEUED` | no | 2 and 50. Jobs one project may have running while other projects wait (a soft cap), and its backlog cap (per-project override in `/settings/runtime`) |
+| `RUN_RATE_PER_MINUTE`, `RUN_RATE_BURST` | no | 60 and 20. Token bucket on run and eval creation per project; over it is 429 `quota_exceeded` with `Retry-After` |
+| `EVAL_CONCURRENCY` | no | 4. Trials run at once within one eval (per-project override) |
+| `RUN_RETENTION_DAYS` | no | Unset keeps everything. Otherwise finished traffic runs older than this are deleted; runs referenced by eval cases or eval results are kept. The project setting wins |
+| `ALLOW_PENDING_MIGRATIONS` | no | `false`. The API refuses to start while migrations are pending, so run `python -m app.migrate` first. `true` starts anyway, and `/readyz` answers 503 until they are applied. Not for production |
+| `LOG_LEVEL`, `LOG_FORMAT` | no | `INFO` and `json`. JSON lines carry `request_id`, `job_id`, `run_id` and `eval_id`; use `text` locally. `python -m app.serve` and the worker configure logging; the bare `uvicorn` CLI doesn't |
+| `WORKER_POOL_TIMEOUT_SECONDS`, `WORKER_POOL_MAX_LIFETIME_SECONDS` | no | 5 and 1800. The worker's own connection pool. `JOB_LEASE_SECONDS` must be at least 3 × the pool timeout (checked at start) |
+| `SSE_MAX_LIFETIME_SECONDS`, `SSE_MAX_STREAMS_PER_USER` | no | 900 and 10. A progress stream ends with `event: reauth` after its lifetime; the browser reconnects. The stream cap is per API process |
+
+Health: `/healthz` answers while the process is up; `/readyz` checks the database,
+pending migrations, the progress listener, the worker, queue depth and the oldest queued
+job, and answers 503 when not ready. Point load balancers at `/readyz`. Every response
+carries `X-Request-ID` (a valid incoming one is echoed).
+
+### Web environment
 
 The web app needs `DATABASE_URL`, `BETTER_AUTH_URL`, `BETTER_AUTH_SECRET` (secret),
-`API_URL`, and optionally the OAuth and Resend values in `web/.env.example`.
+`API_URL`, and optionally the OAuth and Resend values in `web/.env.example`. Also:
+
+| Variable | Default | What |
+| --- | --- | --- |
+| `AUTH_IP_HEADERS` | `x-forwarded-for` (local and Vercel only) | Comma-separated headers Better Auth reads the client IP from, for its per-IP limits. List only headers your one proxy sets, replacing any client value. **Required on a public https origin off Vercel**: the web app refuses to start without it |
+| `AUTH_TRUSTED_PROXIES` | none | Comma-separated proxy IPs or CIDRs. With them, a forwarded chain is walked right to left past these hops |
+| `API_PUBLIC_URL` | `API_URL` | The API address CI reaches, shown in the API token snippet. Set it when `API_URL` is internal (compose `http://api:8080`, a Cloud Run internal URL) |
+| `SITE_GITHUB_URL` | none | https URL of the public repository. Unset hides the GitHub, Documentation, README and "Source and docs" links |
+| `SITE_CONTACT` | none | Email address or https URL for the footer Contact link and the legal pages (they fall back to `tracebase@samanp.xyz`) |
+
+The web app also refuses to start on a public https origin when `BETTER_AUTH_SECRET` is
+one of the repo's placeholders (`...not-a-secret...`, `...placeholder...`).
+
+### Upgrading to Phase 8
+
+Apply migrations 012 to 018 (`python -m app.migrate`) **before** starting the new API: it
+refuses to start with pending migrations. Run `pnpm auth:migrate` from `web/` too: it adds
+Better Auth's organization tables and turns every existing workspace into an organization
+with the same id, its creator as owner (idempotent). Tokens issued before the upgrade read
+as member until they refresh (15 minutes), so workspace-key, spend and Conduit writes can
+answer 403 `role_required` in that window. Migration 018 replaces the
+`conduit_connections` primary key with `UNIQUE NULLS NOT DISTINCT (project_id, agent_id)`
+(Postgres 15+) and renames old `denied` Conduit decisions to `rejected`.
 
 ## Option: Google Cloud (Cloud Run + Cloud SQL)
 
@@ -166,7 +209,8 @@ Run from a clean commit; the image tag is the commit hash, so you always know wh
    migrations take an advisory lock, so two deploys at once can't both apply them. If a
    migration fails, the script stops here and the old version keeps serving.
 4. **Deploys the API** with its service account, the Cloud SQL socket, the database secret,
-   and the web app's URL (to verify JWTs and allow CORS).
+   and the web app's URL (to verify JWTs, allow CORS, and link runs from Conduit as
+   `TRACEBASE_WEB_URL`).
    It runs with **`--no-cpu-throttling`**. The job-queue worker runs inside the API
    process and works between requests; Cloud Run normally throttles CPU outside a
    request, so without the flag queued runs would stall. It costs a little more per
@@ -176,7 +220,10 @@ Run from a clean commit; the image tag is the commit hash, so you always know wh
    instance is scaled to zero starts when the next request wakes one.
 5. **Deploys the web app** with its secrets (only those that exist: a provider without a
    secret just hides its button), `BETTER_AUTH_URL` set explicitly (behind Cloud Run's
-   proxy, a wrong base URL breaks OAuth) and the API's URL.
+   proxy, a wrong base URL breaks OAuth), the API's URL (also as `API_PUBLIC_URL`) and
+   `AUTH_IP_HEADERS=x-forwarded-for`, without which the web app refuses to start on its
+   https URL. `SITE_GITHUB_URL` and `SITE_CONTACT` from `config.sh` are passed when set;
+   set `SITE_GITHUB_URL` once the repository is public, or the GitHub links stay hidden.
 6. **Smoke test:** `GET /healthz` on the API and `/login` on the web app must answer.
 
 Each `gcloud run deploy` creates a new **revision** and moves traffic to it only once it
@@ -210,6 +257,13 @@ migrations that the previous version can live with (add columns, don't rename in
   Postgres service container.
 - **Web:** eslint, TypeScript, unit tests, a production `next build`.
 - **Images:** both Dockerfiles build.
+- **Shared auth:** `scripts/check-shared-auth.sh` checks the sign-in files shared with Conduit.
+- **Docs:** `scripts/docs-lint.sh` runs the fenced shell blocks marked `# ci-check`.
+
+`.github/workflows/joint.yml` (scheduled and manual) checks out Conduit too, starts both
+stacks with `deploy/joint/up.sh`, seeds a Conduit agent, mints an admin token and runs
+`tests/test_conduit_live.py`. It reads `vars.CONDUIT_REPOSITORY` (default
+`samanx10/conduit`) and, for a private Conduit repo, `secrets.CONDUIT_CHECKOUT_TOKEN`.
 
 CI doesn't deploy. Deploying stays a deliberate step you run (see "Next" below).
 

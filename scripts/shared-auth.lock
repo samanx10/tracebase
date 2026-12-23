@@ -1,0 +1,32 @@
+# Shared sign-in code between Tracebase and Conduit: see scripts/check-shared-auth.sh.
+# mode     sha256 of Conduit's copy (LF)  path  note (why a tracked file differs)
+shared 8115d6903da0627fd41bd1c96e7e459a40fe653fd8e8ea90b447856f29c371eb web/lib/auth-client.ts
+shared 4d3779fd5f46c97e7ab1edb8895102633690e99675eef1328a3f899226717ff3 web/lib/auth-errors.ts
+shared ff97ad2a21e0ca5ba2a3ad857af2a0e92a00b4437213d477cd216499e647a849 web/lib/auth-policy.ts
+shared 8fd4cdf74ea812eae018b69830df135ac13ee0a6a239a4049453d1a58f05bc27 web/lib/auth-policy.test.ts
+shared 4c230859cc5769fcec580b386320492e799f51bf6f183e34b2291255ff5afb27 web/lib/client-ip.ts
+shared b2f398f03bf37b6e96342d4f6dadcf8668c966933c3321a361ed20fad433725e web/lib/client-ip.test.ts
+shared 22ea997cf3930bd8c3e0b7f170fb0bf18b4b10caebcd7bacc143427773493aea web/lib/db.ts
+shared a92af005f8bfd8857980818a9bc2f9bdb56feb0fe044a2b34f1bd98cfe198c3c web/lib/safe-redirect.ts
+shared c1e8cd848de98a9df78c195780fa29181b77ff1d0707deb9a08443621689c2af web/lib/safe-redirect.test.ts
+shared b4a26acc193505f955001d1a976b30c36f673f0abcb5184013be4d43cc2b82d5 web/proxy.ts
+shared dc836412648e2235291bdd97869aa3659841e3ccc310468c85acf9668fe1e047 web/app/auth/error/page.tsx
+shared e34084bd07d7ff61274f9a8f44c19a05f2ca4195f02ee28b9383d408228b8b55 web/app/auth/verified/page.tsx
+shared 73d54662ad5bb4d06df17b1cb02d6f1db30665fc481dae6ae42be1c3d1eae1ee web/app/forgot-password/page.tsx
+shared 24627bff9ac607eaf4bc0ac841d48e525d5350419a883c937d8e833b17f38819 web/app/reset-password/page.tsx
+shared 7dde533a479a8438eb1b0547539f4d24387fad9f389fce7705eb152521277c86 web/app/signup/page.tsx
+tracked e6683db160cdc1b8e5f6a9f7093d3eb7bf1e086768f96ebfdd56a583f10ae5c4 web/app/onboarding/actions.ts Tracebase workspaces are Better Auth organizations (lib/project-ops.ts): naming one creates the organization, or renames it. Conduit's Phase 8 move to organizations is already here; only its demo guard was ported.
+shared c12c87aa81edfc49ea3ff94141ee08bd629c1b0b62df767d9cd86d9d634a1a96 web/components/auth/AuthShell.tsx
+shared e9c707d5dd58fcfbaba46a95a160a16cb48ad29dc8ca59e17a25290bb8b993e9 web/components/auth/LoginForm.tsx
+shared 65c7056fdd98be77c9a411e273253bee84d7734d10c5634a27e87507433804cd web/components/auth/NameWorkspaceForm.tsx
+shared 81e29e84cc1e26354a884929be65fcbd2aeff2a7cc95522b42c9875dd3cdbbea web/components/auth/PasswordResetForms.tsx
+shared 52f4c7ec958a1c59d58e8b674d46ce4cd2a5ae93e18adac9af558f59ba36df19 web/components/auth/ProviderIcon.tsx
+shared 823ea88b7e99115ddf79183525340de2e899d38907614b688fd070db8a4e47b5 web/components/auth/SignUpForm.tsx
+shared 759f847758a47a3e0257c95138fb00ab94fac2ca3d59f6721b910431a8c77994 web/components/auth/SocialButtons.tsx
+shared c3640cecc892b47304d199fcf9fd30c9dce2631da8552aa00219fdb011e43e4e web/components/auth/fields.tsx
+tracked e4b9ccc287457e595d1f9e77bb2a685951a48db270dde29decaf2c170c069cc5 web/lib/auth.ts Tracebase requires BETTER_AUTH_URL (no VERCEL_URL fallback), checks the secret in lib/auth-secret.ts, adds the organization plugin (projects, invitations) and takes the project and role claims from the active membership (lib/workspace.ts). Conduit's Phase 8 organization setup differs (teams, its own id format and claims via lib/workspace-db.ts); its closed organization endpoints (ORGANIZATION_PATHS) were ported.
+tracked f9534b4ea9320bd473ef9c9175b58e51cc9d84eed29a259a3814c59d27761915 web/lib/session.ts Tracebase adds workspaceRole and requireActionUser, and resolves the workspace from organization membership. Conduit's Phase 8 memberships, emailVerified and getWorkspace() serve its own switcher and WorkspaceProvider; Tracebase has its own (lib/workspace.ts).
+tracked 452f1abc087b03f3e38b702b228392469fe79ce2f8375dfd5f2217392f4f754f web/lib/email.ts Conduit has EMAIL_LOG_ONLY and a BETTER_AUTH_URL link check; Tracebase still uses EMAIL_LOG_LINKS, which its compose file (lead-owned) sets. Port together with that compose change.
+tracked 964c8e653c20d91774a960d500d91da2db8692b7acc0b70c4cf95a241e37ceb7 web/lib/email.test.ts Follows lib/email.ts.
+tracked fef375e4a6b4748851f4ee41ee95818303a4db2b6d9aade85ac4caf154ed4b5e web/app/login/page.tsx One line of demo copy differs (Tracebase demos run in a sandbox, Conduit's is read-only).
+tracked 03ecf5cfcf2cc01111725abdf2595594d4b565004da79b456a245fc710e8f6e1 web/app/onboarding/page.tsx Tracebase loads its sample agent from onboarding, lists pending invitations and has a New project step. Conduit's Phase 8 sample-documents step is Conduit-only.

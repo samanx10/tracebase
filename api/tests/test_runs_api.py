@@ -214,7 +214,11 @@ def test_a_model_that_never_answers_hits_max_steps(client):
     assert kinds.count("llm") == 6 and kinds.count("tool") == 5
 
 
-def test_model_errors_fail_the_run_with_the_reason(client):
+def test_model_errors_fail_the_run_with_the_reason(client, monkeypatch):
+    from app.config import get_settings
+
+    # Retries exhausted: the reason ends up on the run (retries: test_run_control.py).
+    monkeypatch.setattr(get_settings(), "run_max_retries", 0)
     use_model(client, Scripted(ModelError("quota exhausted")))
     result = run(client, load_sample(client)["id"])
     assert result["status"] == "failed" and result["error_code"] == "model_error"
@@ -249,7 +253,7 @@ def test_bad_tool_arguments_go_back_to_the_model(client):
         ("vertex:gemini-test", "model_unavailable"),
     ],
 )
-def test_unconfigured_model_fails_clearly(client, model, code):
+def test_unconfigured_model_fails_clearly(client, model, code, no_preflight):
     body = {"name": "G", "slug": "g", "system_prompt": "p", "model": model, "tools": []}
     agent = client.post("/agents", json=body).json()
     result = run(client, agent["id"])

@@ -15,6 +15,7 @@ from typing import Any
 
 import anthropic
 
+from app.net import blocked_reason, safe_sdk_client
 from app.runtime import codecs
 from app.runtime.codecs import ProviderContent
 from app.runtime.model import (
@@ -24,13 +25,14 @@ from app.runtime.model import (
     ModelRefused,
     ModelTimeout,
     ModelTurn,
+    ModelUnavailable,
     ToolCall,
     ToolSpec,
     Usage,
     UserMessage,
     output_allowance,
 )
-from app.runtime.provider_errors import from_status, redact
+from app.runtime.provider_errors import from_status, redact, retry_after
 
 KIND = "anthropic"
 LABEL = "Anthropic"
@@ -139,10 +141,21 @@ def _detail(exc: anthropic.APIStatusError) -> str:
 
 
 class AnthropicModelClient:
-    def __init__(self, api_key: str, *, base_url: str | None = None, max_retries: int = 2):
+    def __init__(
+        self,
+        api_key: str,
+        *,
+        base_url: str | None = None,
+        max_retries: int = 2,
+        allow_private: bool = False,
+    ):
         self._key = api_key
+        # W8 (K8): connections are checked at connect time (app/net.py).
         self._client = anthropic.AsyncAnthropic(
-            api_key=api_key, base_url=base_url, max_retries=max_retries
+            api_key=api_key,
+            base_url=base_url,
+            max_retries=max_retries,
+            http_client=safe_sdk_client(allow_private=allow_private),
         )
 
     async def generate(
@@ -172,10 +185,18 @@ class AnthropicModelClient:
                         ttft_ms = round((perf_counter() - started) * 1000)
                 final = await stream.get_final_message()
         except anthropic.APIStatusError as exc:
-            raise from_status(LABEL, exc.status_code, _detail(exc), self._key) from None
+            raise from_status(
+                LABEL,
+                exc.status_code,
+                _detail(exc),
+                self._key,
+                retry_after=retry_after(exc.response.headers),
+            ) from None
         except anthropic.APITimeoutError:
             raise ModelTimeout("Anthropic did not answer before the HTTP timeout") from None
-        except anthropic.APIConnectionError:
+        except anthropic.APIConnectionError as exc:
+            if reason := blocked_reason(exc):
+                raise ModelUnavailable(f"Refused to call Anthropic: {reason}") from None
             raise ModelError("Could not reach Anthropic (connection failed)") from None
         except anthropic.AnthropicError as exc:
             detail = redact(str(exc), self._key)[:240]

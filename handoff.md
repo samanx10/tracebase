@@ -1,95 +1,93 @@
 # Tracebase handoff
 
-_Updated 2026-12-22. `main` = `16cd527` (pushed, CI green, Vercel deploys main only)._
+_Updated 2026-12-24, after Phase 8. `main` = `c0d23e6` (Phase 5, pushed). Phase 8 is on
+`phase-8/merge` (worktree `~/inCoding/nextgen/p8/tracebase-merge`), not squashed or pushed yet._
 
 ## Start here
 
-Read this file, STATUS.md and docs/DEVELOPMENT.md, then check git status and recent commits. Preserve unrelated untracked files (CLAUDE.md, docs/AUDIT.md and the 7-day plan stay local). The user prefers substantial verified commits, pnpm, targeted tests and simple changes. Use ~/.agents/skills/banger-ui/SKILL.md for UI work, resolving resources relative to that file. Never commit credentials or environment files. **Commit only when the user says so.** Each phase runs on its own branch with at most 3 commits, then fast-forwards `main`. Never add AI attribution lines.
+Read this file, STATUS.md, SETUP.md and docs/DEVELOPMENT.md, then `git status` and the recent
+log. Phase 8's plan, audit and leftovers are in `docs/phase-8/`. Keep unrelated untracked files
+(CLAUDE.md, local plans). Prefer pnpm, targeted tests and simple changes. Never commit
+credentials or env files. Commit only when the user says so. Never add AI attribution lines.
 
-## Done so far
+## What shipped in Phase 8
 
-- **Release loop F1–F11** (STATUS.md has levels per step):
-  - agents and immutable versions
-  - durable runs on the Postgres queue (leases, heartbeat, fencing, crash-resume tested with `kill -9`)
-  - structured triage output
-  - contextvar trace tree with SSE waterfall, usage, cost and TTFT
-  - approval pause for high-risk local tools, with expiry
-  - save as case with recorded tool outputs
-  - versions
-  - frozen eval suites with 3 resumable trials per side
-  - gate (safety, replay mismatch, 3/3→0/3 regressions, mean drop)
-  - compare-and-set promote and rollback
-  - metrics
-- **Audit remediation:** the 67-finding audit (`docs/AUDIT.md`, local) is worked through in `docs/AUDIT-PROGRESS.md`. TB-001 (unlimited platform model spend) is resolved by design through BYOK.
-- **Provider-neutral BYOK** (commits e8d320c, 2be2b3a, 16cd527; ADR-003; contract in `docs/BYOK-API.md`; plan in `docs/PROVIDER-NEUTRAL-PLAN.md`):
-  - **Model refs:** `provider:model`. Legacy `fake-*` and `gemini-*` still resolve.
-  - **Adapters:** anthropic, openai (plus OpenAI-compatible base URLs), gemini (AI Studio key), optional vertex (server ADC), and offline fake.
-  - **Keys:** sealed with AES-256-GCM under `TRACEBASE_SECRETS_KEY`, saved per key as **workspace** or **just me**. Each turn uses the run creator's personal key, then the workspace key, else ends with `model_key_missing` (terminal).
-  - **Spend:** the platform pays for no model call; with no key, the offline models run the full demo. There is an optional per-project daily cap, and an unpriced model records its cost as unknown.
-  - **Web:** Settings (keys, verify, cap), a provider picker in the version form, no-key hints, and runs show provider, model and key scope.
-  - **Runs anywhere:** `docker compose --profile full up --build` runs db, migrations, Better Auth migrations, api and web on any host. It was verified end to end (sign-up, sample agent, `fake:triage` run). GCP scripts are one option.
-- **Checks at 16cd527:** API 219 pytest against real Postgres, ruff, format, pyright 0 errors. Web 38 tests, lint, tsc, build. axe is clean on login, app, settings, run and agent pages; only the decorative footer wordmark's contrast remains.
+The squash message is drafted in `~/inCoding/nextgen/p8/plan/commit-tracebase.txt`.
 
-## Not yet proven / open
+- **Authoring:** new agent from templates (IT triage local or via Conduit, Docs Q&A via
+  Conduit, JSON extractor, Blank); generic input (`ticket` kept as an alias); output contracts
+  `triage`, `text` or JSON Schema (RE2 patterns); playground "Try"; full-page version editor
+  with draft, diff and save-and-eval; rename and archive.
+- **Cases at scale:** JSONL/CSV import with dry run and per-row report, export, edit, JSON-path
+  expectations.
+- **Runs and evals:** runs list with filters and keyset paging; split-pane run page with
+  `trace.json`; cancel, rerun and resume; provider retries with Retry-After; run, eval and tool
+  deadlines; fair claim across projects and quotas; hold polling in its own loop; per-agent
+  release policy (1/3/5 trials, tolerance).
+- **Teams and security:** projects are Better Auth organizations (owner/admin/member,
+  invitations, switcher); admin-only keys, Conduit link, spend cap and promote; settings
+  activity log; API tokens (`tbk_`) for CI (`docs/CI-GATE.md`); webhooks; safe HTTP transport
+  (`app/net.py`); Conduit's auth hardening ported, with `scripts/check-shared-auth.sh`.
+- **Conduit link:** paste a connection string or follow the `#conduit=` deep link; cancel
+  withdraws the hold (`withdraw_call`); per-agent Conduit identities; tool specs in the
+  version hash; contract fixtures from Conduit; scheduled joint workflow.
+- **Shell:** one-click `/demo`, command palette, in-shell error page, toasts.
+- Migrations 012 to 018.
 
-- **No live provider call has been made yet.** The adapters are tested with the real SDKs against local fake servers. The OpenAI and Gemini prices are estimates. Needs the user's own keys: Settings → Verify.
-- **Privacy page wording** ("provider you choose, under your key") needs the user's or a lawyer's review.
-- **Base-URL private-address checks** run only when a key is saved.
-- **Cloud Run streaming, durability and scale-to-zero** behaviour on the deployed service are unverified.
-- **Remaining audit items:** provider retries (TB-005/TB-018, rest of TB-009), whole-job deadlines (TB-016), replay policy (TB-007).
+After the merge, the sign-in files Conduit's Phase 8 changed were ported (T-L37): sign-in
+pages send a signed-in user to the destination and `/app` routes someone without a project to
+onboarding; the organization HTTP endpoints are closed (`ORGANIZATION_PATHS` in
+`web/lib/auth.ts`); the lock is recorded at Conduit `8209972`.
 
-## Local setup
+## Run and check
 
-API code is in `api/app`, SQL migrations in `api/migrations` (latest 010), web code in `web`. Local Postgres uses docker compose on port 15432 (container `tracebase-db-1`). Run API tests with `cd api && uv run pytest -q` (or `.venv/bin/pytest`). A passing run with skipped database tests is insufficient. Web: `pnpm lint && pnpm next typegen && pnpm exec tsc --noEmit && pnpm test && pnpm build`. Temporary browser harnesses bind to web 14302 and API 14800 with a disposable database. For BYOK locally, set `TRACEBASE_SECRETS_KEY` (`openssl rand -base64 32`), or use the explicit insecure dev flag documented in docs/DEVELOPMENT.md. Stop task-created servers and containers after verification.
+- Setup from a clean machine, the joint stack with Conduit, the full check and ports:
+  `SETUP.md` (in the main checkout, not committed yet).
+- Day-to-day detail: `docs/DEVELOPMENT.md`. Hosting: `docs/DEPLOYMENT.md`.
+- Local Postgres is container `tracebase-db-1` on port 15432. API: `cd api && uv run pytest -q`
+  (database tests must run, not skip). Web, from `web/`:
+  `pnpm install --frozen-lockfile && pnpm lint && pnpm next typegen && pnpm exec tsc --noEmit && pnpm test`,
+  then `pnpm build` with `BETTER_AUTH_URL` and a 32+ character `BETTER_AUTH_SECRET`.
+- Shared auth: `CONDUIT_DIR=<conduit checkout> scripts/check-shared-auth.sh`; after porting or
+  explaining a Conduit change, `--update` and commit the lock.
+- On the Mac, pnpm is in `~/Library/pnpm/bin`.
+- Last results (2026-12-24, merge branch): API 626 passed (2 opt-in live Conduit tests
+  skipped), ruff, format, pyright 0; web lint, tsc, 139 tests, build; docs-lint; shared auth
+  against Conduit `phase-8/merge`.
 
-## Next: Phase 5, Tracebase ↔ Conduit integration (TODO)
+## Open
 
-The same section appears in both repos' handoff.md. Decisions were confirmed by the user on 2026-12-22.
+All in `docs/phase-8/LEFTOVERS.md`. The ones to look at first:
 
-**Decisions**
-1. **Approval happens in Conduit only.** Tools that come from Conduit are never put through Tracebase's own approval gate. When Conduit returns `PENDING_APPROVAL`, Tracebase parks the run (its existing `waiting_approval` path) and polls. Nobody approves the same call twice.
-2. **Evals replay recorded Conduit results only.** No live Conduit calls happen during evals or gate trials, so they create no audit rows and no held calls. An unrecorded call blocks promotion, as it does today.
-3. **Local only for now.** The deliverable is one compose stack running both products, plus the 3-minute demo recorded locally. Hosting is decided later.
-4. **Git:** a `phase-5` branch in each repo, at most 3 commits per repo, pushed to the branch and fast-forwarded to `main` when the phase is complete. CI must be green.
+- **T-L35:** contract fixtures came from a scratch merge of Conduit W2+W3+W9. After Conduit's
+  merge, regenerate there and run `scripts/sync-conduit-contracts.sh` here.
+- **T-L38:** not exercised before merge: real email, Slack and webhook delivery, container
+  images and `compose --profile full` (image builds fail over SSH), a GitHub CI run.
+- **T-L13:** the 3-minute demo video is still to record.
+- Deferred with reasons: LLM-judge scoring (T-L24), scheduled evals (T-L21), hard delete
+  (T-L22), email for approvals (T-L23), `EMAIL_LOG_LINKS` vs Conduit's `EMAIL_LOG_ONLY`
+  (T-L31), member changes not in `settings_events` (T-L30), no live provider call (T-L25).
+- Shared auth checks against Conduit `main` fail until Conduit's Phase 8 reaches `main`.
 
-**Contract already built in Conduit** (ADR-004, ADR-006)
-- **Auth:** an agent gets a token from `POST /oauth/token` (client credentials; the token has `aud=conduit` and is 10-minute EdDSA). It then calls MCP Streamable HTTP at `/mcp`, sending `_meta.trace_id` or a W3C `traceparent`.
-- **Tools:**
-  - `search_documents`, `get_passage`, `lookup_user` (low risk)
-  - `reset_password` (high risk, mock accounts)
-  - `get_call_status` (always available to the calling agent)
-- **Refusals** come back as MCP tool errors with JSON `{code, message, audit_id}`. Codes: `DENIED`, `INVALID_ARGS`, `RATE_LIMITED`, `NOT_FOUND`, `ERROR`.
-- **A held call** returns `{"code":"PENDING_APPROVAL","call_id":"<uuid>","status":"pending","expires_at":…,"audit_id":…}`, and `_meta` carries `conduit/call_id`. Re-sending the identical call returns the same `call_id`.
-- **Polling:** call `get_call_status {call_id}` with the same agent token. Back off from 5 s, doubling up to 60 s.
-  - `approved` with `executed: true`: replay `result` (or `error`) as the tool output.
-  - `rejected` or `expired`: return a `REJECTED` tool error to the model.
-  - `approved` with `executed: false` for more than about a minute: treat the call as stuck and fail it visibly.
-- **Audit:** rows are filterable with `GET /v1/audit?trace_id=…` or `?call_id=…`.
+## Decisions
 
+- Phase 8 assumptions A1 to A16 in `docs/phase-8/PLAN.md` section 1 stand. The ones that shape
+  Tracebase: a project is a Better Auth organization and the workspace claim keeps its value
+  (A1); roles owner/admin/member, demo read-only (A2); admin+ manages workspace keys, the
+  Conduit link, spend cap, webhooks, tokens and members, and promotes unless the project lets
+  members promote (A4); templates as in A8; the `conduit-connect:v1:` string with the secret
+  only in the URL fragment (A11); webhooks now, email later (A12); generic I/O, no LLM judge
+  yet (A14); no paid provider calls in tests or CI (A15); retention opt-in (A16).
+- From Phase 5, still in force: approval happens in Conduit only; evals replay recorded
+  Conduit results and an unrecorded call blocks promotion; local only, hosting decided later.
+- BYOK stays the spend model (ADR-003): the platform pays for no model call.
 
-**Progress (2026-12-22, uncommitted, worktrees ../tracebase-p5 and ../conduit-p5 on branch phase-5)**
-- Done, plan steps 1-3 (docs/PHASE-5-PLAN.md in Tracebase):
-  - wire spike against the real gateway
-  - Tracebase API: migration 011; app/conduit/ (client, hub, holds, routes); loop, poller, eval replay, fake scenario, Conduit sample agent; 16 tests plus the opt-in live test `CONDUIT_LIVE=<json> pytest tests/test_conduit_live.py`
-  - Tracebase web: Settings card, tool picker, run page states and links
-  - Conduit: `gateway/cmd/seed-agent`, docs/TRACEBASE.md
-- Checks: Tracebase API 235 passed (1 skipped: the live test, which passes against the real gateway), ruff, pyright 0; web lint, tsc, 41 tests, build. Conduit `conduit-check.sh`: ALL GREEN.
-- Next (plan step 4): joint compose stack (CONDUIT_URL_ALLOW_PRIVATE=true on the TB api, host.docker.internal), browser pass on the new UI, numbers, STATUS updates, demo video, then commits when the user says.
+## Git workflow
 
-**TODO**
-- [ ] **Tracebase, connection settings:** a per-project "Connect Conduit" setting holding the URL plus the agent's client_id and client_secret. Seal it with the BYOK key store (same AES-GCM, project AAD); never return it. Add a Test button that fetches a token and lists the granted tools. Use the workspace scope (decide whether personal scope is wanted too).
-- [ ] **Tracebase, MCP client tool source:** expose Conduit tools as `conduit.<tool>` next to `app/tools/REGISTRY`. A version lists them like local tools. Cache tokens until they expire. Map the error codes above into tool errors the model can read.
-- [ ] **Tracebase, tracing:** send the run's `trace_id` in `_meta`. Store Conduit's `audit_id` and `call_id` on the tool span, and link from the span to Conduit's audit filter.
-- [ ] **Tracebase, held calls:** `PENDING_APPROVAL` parks the job without holding a lease and records the `call_id`. A poller calls `get_call_status`; when the call resolves, it replays the result and resumes the run. Expiry and rejection reach the model as a `REJECTED` tool error. The Tracebase UI shows "awaiting Conduit approval" with a link to Conduit's Approvals page.
-- [ ] **Tracebase, evals:** "save as case" records Conduit tool outputs. Eval trials replay them, and an unmatched Conduit call blocks promotion. No live Conduit calls are made in evals.
-- [ ] **Tracebase, offline demo:** add a fake-model scenario (e.g. `fake:triage-conduit`) that calls `conduit.search_documents`, then follows the planted injection to `conduit.reset_password`, so the joint demo needs no model key.
-- [ ] **Conduit:** no new endpoints are expected. Add a seeded "tracebase-demo" agent and grants script for local dev. Document the agent setup for Tracebase. Fix anything the integration exposes.
-- [ ] **Joint local stack:** a compose setup (or documented two-stack recipe) running both products, wired together through Tracebase's Settings.
-- [ ] **End-to-end test, which is also the demo story:**
-  1. A ticket arrives and the agent searches through Conduit.
-  2. The injected document drives `reset_password`.
-  3. Conduit holds it, and a person approves it in Conduit.
-  4. The Tracebase run resumes, and the trace and the audit rows link both ways.
-  5. A gate check replays the recorded Conduit calls.
-- [x] **Numbers:** end-to-end latency of a Conduit tool call as Tracebase sees it, and pipeline overhead (from Conduit's audit timings). Both measured locally and labelled as such. _2026-12-22:_ client round trip p50 8.70 / p95 10.82 ms; gateway p50 2.87 ms; pipeline excl. execute p50 1.36 ms (joint stack in Docker Desktop; both STATUS files have the method).
-- [ ] Update both STATUS.md files (Tracebase "Conduit integration"; Conduit C7/C10 integration notes) and these handoffs. Record the 3-minute demo video locally.
+- One squashed commit per phase on branch `phase-N`, then fast-forward `main`. For Phase 8:
+  squash `phase-8/merge` onto `main` as one commit on `phase-8` with
+  `plan/commit-tracebase.txt`, fast-forward `main`, push when the user says.
+- Vercel deploys `main` only. CI must be green before `main` moves.
+- Conventional Commits, written as the user's own. Never add AI attribution or co-author lines.
+- Worktrees per workstream live in `~/inCoding/nextgen/p8/`; the main checkout
+  `~/inCoding/nextgen/tracebase` stays on `main`.

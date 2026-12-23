@@ -21,11 +21,13 @@ export function SiteHeader() {
                 How it works
               </Link>
             </li>
-            <li>
-              <a href={site.links.github} className={navLink}>
-                GitHub
-              </a>
-            </li>
+            {site.links.github ? (
+              <li>
+                <a href={site.links.github} className={navLink}>
+                  GitHub
+                </a>
+              </li>
+            ) : null}
           </ul>
           <Link href={site.links.signIn} className={`${navLink} sm:ml-auto`}>
             Sign in

@@ -10,7 +10,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { apiGet } from "@/lib/api";
 import { formatCount, formatDuration, formatCost, formatRate } from "@/lib/format";
 import { displayModel, type ProvidersResponse } from "@/lib/models";
-import type { VersionMetrics } from "@/lib/release";
+import { TimeAgo } from "@/components/app/TimeAgo";
+import type { MetricsResponse } from "@/lib/release";
 import { requireUser } from "@/lib/session";
 import { cn } from "@/lib/utils";
 
@@ -33,7 +34,7 @@ async function Metrics({ searchParams }: Pick<PageProps<"/app/metrics">, "search
   const days = WINDOWS.find((w) => String(w) === raw) ?? 30;
 
   const [result, providers] = await Promise.all([
-    apiGet<{ days: number; versions: VersionMetrics[] }>(`/metrics?days=${days}`),
+    apiGet<MetricsResponse>(`/metrics?days=${days}`),
     apiGet<ProvidersResponse>("/models/providers"),
   ]);
   const aliases = providers.ok ? providers.data.legacy_aliases : undefined;
@@ -41,7 +42,13 @@ async function Metrics({ searchParams }: Pick<PageProps<"/app/metrics">, "search
   const runs = rows.reduce((n, r) => n + r.runs, 0);
   const finished = rows.reduce((n, r) => n + r.succeeded + r.failed, 0);
   const succeeded = rows.reduce((n, r) => n + r.succeeded, 0);
-  const cost = rows.some((r) => r.cost_usd === null) ? null : rows.reduce((n, r) => n + (r.cost_usd ?? 0), 0);
+  // Known spend plus how many runs had no price, rather than one unknown total.
+  const known = rows.reduce((n, r) => n + (r.cost_known_usd ?? r.cost_usd ?? 0), 0);
+  const unpriced = rows.reduce((n, r) => n + (r.unpriced_runs ?? (r.cost_usd === null ? 1 : 0)), 0);
+  const daily = result.ok ? (result.data.daily ?? []) : [];
+  const evals = result.ok ? (result.data.evals ?? []) : [];
+  const evalKnown = evals.reduce((n, e) => n + e.cost_known_usd, 0);
+  const evalUnpriced = evals.reduce((n, e) => n + e.unpriced_runs, 0);
 
   const waiting = rows.reduce((n, r) => n + r.waiting, 0);
   const maxLatency = Math.max(1, ...rows.map((r) => r.p95_ms ?? 0));
@@ -77,7 +84,7 @@ async function Metrics({ searchParams }: Pick<PageProps<"/app/metrics">, "search
               { label: "Runs", hint: `${days} days`, value: formatCount(runs) },
               { label: "Succeeded", value: finished ? formatRate(succeeded, finished) : "N/A" },
               { label: "Versions", value: String(rows.length) },
-              { label: "Cost", value: formatCost(cost) },
+              { label: "Cost", hint: unpriced ? `${formatCount(unpriced)} unpriced runs` : undefined, value: formatCost(known) },
             ]}
           />
           <section className="mt-8" aria-labelledby="version-heading">
@@ -127,7 +134,7 @@ async function Metrics({ searchParams }: Pick<PageProps<"/app/metrics">, "search
                       ["Runs", formatCount(v.runs)],
                       ["Succeeded", v.success_rate === null ? "N/A" : formatRate(v.succeeded, v.succeeded + v.failed)],
                       ["Avg tokens", v.p50_ms === null ? "N/A" : formatCount(Math.round(v.avg_tokens))],
-                      ["Cost", formatCost(v.cost_usd)],
+                      ["Cost", v.unpriced_runs ? `${formatCost(v.cost_known_usd ?? 0)} + ${formatCount(v.unpriced_runs)} unpriced` : formatCost(v.cost_usd)],
                     ].map(([label, value]) => (
                       <div key={label}>
                         <dt className="text-muted">{label}</dt>
@@ -139,11 +146,68 @@ async function Metrics({ searchParams }: Pick<PageProps<"/app/metrics">, "search
               ))}
             </ul>
             <p className="mt-4 text-xs leading-relaxed text-muted">
-              Success counts completed runs and excludes cancellations. Costs are unknown when a model has no price.
+              Success counts completed runs and excludes cancellations. Costs are known spend; runs on a model with no
+              price are counted separately. Tries of saved versions are not traffic and are left out.
             </p>
           </section>
+          {daily.length ? (
+            <section className="mt-10" aria-labelledby="daily-heading">
+              <h2 id="daily-heading" className="text-base font-medium">By day (UTC)</h2>
+              <div className="mt-4 overflow-x-auto">
+                <table className="w-full min-w-96 text-left text-13">
+                  <thead className="text-xs text-muted">
+                    <tr className="border-b border-line">
+                      <th scope="col" className="py-2 font-normal">Day</th>
+                      <th scope="col" className="py-2 text-right font-normal">Runs</th>
+                      <th scope="col" className="py-2 text-right font-normal">Failed</th>
+                      <th scope="col" className="py-2 text-right font-normal">Cost</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-line font-mono text-xs">
+                    {[...daily].reverse().map((d) => (
+                      <tr key={d.day}>
+                        <th scope="row" className="py-2 font-normal">{d.day}</th>
+                        <td className="py-2 text-right">{formatCount(d.runs)}</td>
+                        <td className={cn("py-2 text-right", d.failed ? "text-fail" : "text-muted")}>{formatCount(d.failed)}</td>
+                        <td className="py-2 text-right">
+                          {formatCost(d.cost_known_usd)}
+                          {d.unpriced_runs ? <span className="text-muted"> + {formatCount(d.unpriced_runs)} unpriced</span> : null}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          ) : null}
         </>
       )}
+      {result.ok && evals.length ? (
+        <section className="mt-10" aria-labelledby="eval-spend-heading">
+          <h2 id="eval-spend-heading" className="text-base font-medium">Eval spend</h2>
+          <p className="mt-2 max-w-2xl text-sm text-muted">
+            Evals run every case on both versions, so they cost more than one run. {formatCost(evalKnown)} over{" "}
+            {formatCount(evals.length)} {evals.length === 1 ? "eval" : "evals"} in {days} days
+            {evalUnpriced ? `, plus ${formatCount(evalUnpriced)} unpriced runs` : ""}.
+          </p>
+          <ul className="mt-4 divide-y divide-line border-y border-line text-13">
+            {evals.map((e) => (
+              <li key={e.eval_id} className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-4 py-2">
+                <Link href={`/app/evals/${e.eval_id}`} className="truncate hover:text-accent">
+                  {e.agent_name} <span className="font-mono text-xs text-muted">{e.eval_id}</span>
+                </Link>
+                <span className="font-mono text-xs text-muted">
+                  {formatCount(e.runs)} runs · <TimeAgo iso={e.created_at} />
+                </span>
+                <span className="font-mono text-xs">
+                  {formatCost(e.cost_known_usd)}
+                  {e.unpriced_runs ? <span className="text-muted"> + {formatCount(e.unpriced_runs)} unpriced</span> : null}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
     </>
   );
 }

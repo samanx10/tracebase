@@ -14,6 +14,7 @@ import pytest
 from pydantic import BaseModel
 
 from app import queue, worker
+from app.config import get_settings
 from app.queue import LeaseLost
 from app.runtime import agent
 from app.runtime.fake_model import FakeModelClient
@@ -302,7 +303,9 @@ def test_a_worker_that_lost_its_lease_cannot_write(client):
     assert client.get(f"/runs/{run_id}").json()["spans"] == result["spans"]
 
 
-def test_concurrent_claims_never_share_a_job(client):
+def test_concurrent_claims_never_share_a_job(client, monkeypatch):
+    # One project here, so lift the per-project cap the fair claim applies.
+    monkeypatch.setattr(get_settings(), "project_max_running", 10)
     agent_id = load_sample(client)["id"]
     for _ in range(4):
         start(client, agent_id)

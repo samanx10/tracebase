@@ -23,6 +23,9 @@ def test_stalled_model_is_cancelled_and_job_terminates(client, monkeypatch, kind
 
     use_model(client, StalledModel())
     monkeypatch.setattr(get_settings(), "model_call_timeout_seconds", 0.01)
+    # No retries: this is about the deadline itself (retries: test_run_control.py).
+    monkeypatch.setattr(get_settings(), "run_max_retries", 0)
+    monkeypatch.setattr(get_settings(), "eval_max_retries", 0)
     if kind == "run":
         key = start(client, aid)
     else:

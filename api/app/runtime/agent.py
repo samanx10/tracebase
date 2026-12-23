@@ -1,4 +1,10 @@
-"""The agent loop: model call, tool calls, repeat, until a valid TriageResult or a limit.
+"""The agent loop: model call, tool calls, repeat, until a valid answer or a limit.
+
+What counts as a valid answer is the version's output contract (app/runtime/output.py):
+a TriageResult by default, any text, or JSON matching a schema.
+
+Stoppable. Before each model turn and each batch of tool calls the loop checks whether
+someone cancelled the run (or its eval), and ends it as `cancelled` if so.
 
 Durable. A worker runs it under a job lease (app/queue.py). The conversation is
 checkpointed after every model turn and every batch of tool calls; tool calls are
@@ -10,6 +16,7 @@ call that was billed before a crash still counts.
 """
 
 import asyncio
+import json
 import logging
 from dataclasses import dataclass
 from decimal import Decimal
@@ -20,7 +27,8 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import PoolTimeout
 from pydantic import ValidationError
 
-from app.conduit import ConduitHub, ConduitUnavailable, model_name, remote_name
+from app import notify
+from app.conduit import ConduitHub, ConduitUnavailable, model_name, remote_name, run_context
 from app.conduit.client import Hold
 from app.conduit.holds import park as park_conduit_hold
 from app.config import get_settings
@@ -30,9 +38,12 @@ from app.runtime import budget, checkpoint, executions
 from app.runtime.approval import ApprovalPending, review
 from app.runtime.checkpoint import Checkpoint
 from app.runtime.model import (
+    RETRYABLE_CODES,
     BudgetExceeded,
     ModelError,
     ModelRouter,
+    ModelTimeout,
+    ModelTurn,
     ModelUnavailable,
     SpendLimitExceeded,
     ToolCall,
@@ -40,12 +51,13 @@ from app.runtime.model import (
     ToolSpec,
     UserMessage,
 )
+from app.runtime.output import parse_output, retry_hint
 from app.runtime.pricing import cost_usd
 from app.runtime.providers import ModelRef, model_ref
+from app.runtime.retry import ProviderRetry, run_retry_allowed
 from app.runtime.spans import Span, SpanWriter
-from app.runtime.termination import run_totals
-from app.runtime.triage import SCHEMA_HINT, InvalidOutput, parse_triage
-from app.tools import REGISTRY, Tool, ToolArgsError
+from app.runtime.termination import cancel_requested, run_totals
+from app.tools import REGISTRY, Tool, ToolArgsError, ToolContext
 
 log = logging.getLogger(__name__)
 
@@ -55,14 +67,39 @@ MAX_OUTPUT_RETRIES = 1
 
 @dataclass
 class Outcome:
-    status: str  # succeeded | failed
-    output: dict[str, Any] | None = None
+    status: str  # succeeded | failed | cancelled
+    output: Any = None
     error_code: str | None = None
     error_message: str | None = None
 
 
 def _failed(code: str, message: str) -> Outcome:
     return Outcome("failed", error_code=code, error_message=message[:500])
+
+
+CANCELLED = Outcome("cancelled", error_code="cancelled", error_message="Cancelled")
+
+
+def seed_message(run_input: Any) -> str:
+    """The run's input as the conversation's first message.
+
+    `{"ticket": ...}` (every run before generic input, and the `ticket` alias) keeps
+    its original wording, so old cases replay and cache exactly as before. `{"input":
+    ...}` holds a string, sent as is, or an object, sent as pretty JSON. Anything else
+    is sent as JSON.
+    """
+    if isinstance(run_input, dict):
+        if "input" in run_input:
+            value = run_input["input"]
+        elif set(run_input) == {"ticket"} and isinstance(run_input["ticket"], str):
+            return f"Ticket:\n{run_input['ticket']}"
+        else:
+            value = run_input
+    else:
+        value = run_input
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, indent=2, ensure_ascii=False, sort_keys=True)
 
 
 @dataclass(frozen=True)
@@ -97,10 +134,10 @@ async def execute_run(pool: DbPool, models: ModelRouter, run_id: str, lease: Lea
         claimed = await cur.fetchone()
         if claimed is None:
             return
+        # Every column: newer ones (output_schema) are read with .get(), so this works
+        # whichever migrations a deployment has.
         cur = await conn.execute(
-            "SELECT number, system_prompt, model, tools, max_steps, tool_specs FROM agent_versions"
-            " WHERE id = %s",
-            (claimed["version_id"],),
+            "SELECT * FROM agent_versions WHERE id = %s", (claimed["version_id"],)
         )
         version = await one(cur)
         recorded = None
@@ -129,7 +166,7 @@ async def execute_run(pool: DbPool, models: ModelRouter, run_id: str, lease: Lea
     if cp is None:
         root = await spans.start(kind="agent", name="agent.run", input=claimed["input"])
         spans.root_id = root
-        cp = Checkpoint(root, messages=[UserMessage(f"Ticket:\n{claimed['input']['ticket']}")])
+        cp = Checkpoint(root, messages=[UserMessage(seed_message(claimed["input"]))])
         async with fenced(pool, lease) as conn:
             await checkpoint.save(conn, run_id, cp)
 
@@ -161,7 +198,14 @@ async def execute_run(pool: DbPool, models: ModelRouter, run_id: str, lease: Lea
                 owner=(claimed["project_id"], claimed["created_by"]),
                 used=used,
             )
-    except (LeaseLost, ApprovalPending, OperationalError, InterfaceError, PoolTimeout):
+    except (
+        LeaseLost,
+        ApprovalPending,
+        ProviderRetry,
+        OperationalError,
+        InterfaceError,
+        PoolTimeout,
+    ):
         raise
     except Exception as exc:
         log.exception("run %s crashed", run_id)
@@ -217,6 +261,8 @@ async def _finish(
                 run_id,
             ),
         )
+        if outcome.status == "failed" and not lease.eval_id:
+            await notify.run_failed(conn, run_id)
 
 
 async def _loop(
@@ -245,7 +291,14 @@ async def _loop(
         async with fenced(pool, lease) as conn:
             await checkpoint.save(conn, run_id, cp)
 
+    async def cancelled() -> bool:
+        async with fenced(pool, lease) as conn:
+            return await cancel_requested(conn, run_id)
+
     while True:
+        # Before every model turn and every batch of tool calls.
+        if await cancelled():
+            return CANCELLED
         if remaining <= 0:
             if uncertain:
                 return _failed(
@@ -257,6 +310,7 @@ async def _loop(
         if pending:
             if cp.step >= version["max_steps"]:
                 return _failed("max_steps_exceeded", "No step remains to interpret tool results")
+            timed_out: str | None = None
             for index, call in pending:
                 tool = tools.get(call.name)
                 decision = {"approval": "auto"}
@@ -271,6 +325,9 @@ async def _loop(
                             decision = {"approval": "invalid_args"}
                         else:
                             decision = await review(pool, lease, cp, index, call)
+                            if decision["approval"] == "cancelled":
+                                # Cancelled since the check above: nothing was held.
+                                return CANCELLED
                 rtool = remote.get(call.name)
                 if rtool and recorded is None and lease.eval_id:
                     # Evals replay recorded Conduit calls only: none is ever made live, so an
@@ -296,29 +353,47 @@ async def _loop(
                     elif recorded is None:
                         span.attrs.update(decision)
                         result = await _run_tool(pool, lease, run_id, span, cp, tools, index, call)
+                        if span.attrs.get("error") == "tool_timeout":
+                            timed_out = call.name
                     else:
-                        entry = recorded.get(f"{cp.step}:{index}")
-                        if (
-                            not entry
-                            or (call.name not in tools and call.name not in remote)
-                            or entry["tool"] != call.name
-                            or entry["args"] != call.args
-                        ):
+                        known = call.name in tools or call.name in remote
+                        match = replay_match(recorded, cp.step, index, call) if known else None
+                        if match is not None:
+                            how, entry = match
+                            span.status = "ok" if entry["ok"] else "error"
+                            span.attrs.update(case_replay=True, replay=how)
+                            if rtool is not None:
+                                span.attrs["source"] = "conduit"
+                            result = ToolResultMessage(call, entry["result"])
+                        elif tool is not None and tool.risk == "low" and rtool is None:
+                            # A low-risk local tool is a read: running it for real is safe,
+                            # and a reworded query shouldn't block the gate. The gate
+                            # reports it as a change.
+                            span.attrs.update(approval="auto", replay="live_fallback")
+                            result = await _run_tool(
+                                pool, lease, run_id, span, cp, tools, index, call
+                            )
+                            if span.attrs.get("error") == "tool_timeout":
+                                timed_out = call.name
+                        else:
+                            # High-risk and Conduit tools replay strictly: never live in an eval.
                             span.status = "error"
                             span.output = {"error": "replay_mismatch"}
                             return _failed(
                                 "replay_mismatch",
                                 f"Unrecorded {call.name} at step {cp.step}, call {index}",
                             )
-                        span.status = "ok" if entry["ok"] else "error"
-                        span.attrs["case_replay"] = True
-                        if rtool is not None:
-                            span.attrs["source"] = "conduit"
-                        result = ToolResultMessage(call, entry["result"])
                     span.output = result.result
                 if held is not None:
-                    await park_conduit_hold(pool, lease, cp, index, call, held)
+                    await park_conduit_hold(pool, lease, cp, index, call, held, hub=models.conduit)
                 cp.messages.append(result)
+                if timed_out is not None:
+                    await save()
+                    return _failed(
+                        "tool_timeout",
+                        f"{timed_out} ran past its {get_settings().tool_timeout_seconds:g} s"
+                        " limit. Its effect, if any, is unknown.",
+                    )
             await save()
             continue
 
@@ -341,6 +416,8 @@ async def _loop(
         used["key_scope"] = resolved.key_scope
         paid = resolved.funding != "free"
         cp.step += 1
+        retry: ProviderRetry | None = None
+        turn: ModelTurn | None = None
         async with spans.span(
             kind="llm",
             name=f"llm.{ref.provider}",
@@ -376,16 +453,25 @@ async def _loop(
             except TimeoutError:
                 llm.status = "error"
                 llm.attrs["error"] = "model_timeout"
-                return _failed(
-                    "model_timeout", "The model call exceeded its deadline. Try again later."
-                )
+                timeout = ModelTimeout("The model call exceeded its deadline. Try again later.")
+                # Our deadline, not the provider's answer: usage is unknown, the
+                # reservation stays, and only an unpaid call is retried in this run.
+                retry = _retry(lease, timeout, paid=paid)
+                if retry is None:
+                    return _failed(timeout.code, str(timeout))
+                llm.attrs["will_retry"] = True
             except ModelError as exc:
                 llm.status = "error"
                 llm.attrs["error"] = str(exc)[:300]
                 llm.attrs["error_code"] = exc.code
+                if exc.retry_after is not None:
+                    llm.attrs["retry_after_s"] = exc.retry_after
                 if isinstance(exc, SpendLimitExceeded):
                     return _failed("spend_cap", str(exc))
-                if isinstance(exc, BudgetExceeded):
+                refused = isinstance(exc, BudgetExceeded) or exc.status is not None
+                if refused and paid:
+                    # Refused before generating (budget, or an HTTP error status):
+                    # nothing was billed, so the reservation is released.
                     llm.attrs.pop("reserved_tokens", None)
                     async with fenced(pool, lease) as conn:
                         await conn.execute(
@@ -394,23 +480,19 @@ async def _loop(
                             (llm.id, run_id),
                         )
                     await budget.settle(pool, lease, reservation, Decimal(0))
+                if isinstance(exc, BudgetExceeded):
                     return _failed("budget_exceeded", str(exc))
-                return _failed(exc.code, str(exc))
-
-            llm.cost_usd = cost_usd(str(ref), turn.usage)
-            llm.output = {
-                "text": turn.text,
-                "tool_calls": [{"name": c.name, "args": c.args} for c in turn.tool_calls],
-            }
-            llm.attrs.update(
-                model=turn.model,
-                cached_input_tokens=turn.usage.cached_input_tokens,
-                price_known=llm.cost_usd is not None,
-            )
-            if turn.ttft_ms is not None:
-                llm.attrs["ttft_ms"] = turn.ttft_ms
-            llm.input_tokens = turn.usage.input_tokens + turn.usage.cached_input_tokens
-            llm.output_tokens = turn.usage.output_tokens
+                retry = _retry(lease, exc, paid=paid)
+                if retry is None:
+                    return _failed(exc.code, str(exc))
+                llm.attrs["will_retry"] = True
+            else:
+                _record_turn(llm, ref, turn)
+        if retry is not None:
+            # The run stays `running`; its job comes back after a backoff and resumes
+            # from the last checkpoint (this turn is asked again).
+            raise retry
+        assert turn is not None  # every other branch above returned
         await budget.settle(pool, lease, reservation, llm.cost_usd)
         if paid:
             await budget.record_project_spend(pool, lease, project, llm.cost_usd)
@@ -422,20 +504,64 @@ async def _loop(
         cp.messages.append(turn.as_message())
 
         if not turn.tool_calls:
-            try:
-                return Outcome("succeeded", output=parse_triage(turn.text).model_dump())
-            except InvalidOutput as exc:
-                if cp.output_retries >= MAX_OUTPUT_RETRIES or cp.step >= version["max_steps"]:
-                    return _failed("invalid_output", str(exc))
-                cp.output_retries += 1
-                cp.messages.append(
-                    UserMessage(
-                        f"That answer was not a valid TriageResult ({exc}). Reply with only the"
-                        f" JSON object, matching this schema: {SCHEMA_HINT}"
-                    )
-                )
+            parsed = parse_output(version, turn.text)
+            if parsed.ok:
+                return Outcome("succeeded", output=parsed.value)
+            problem = parsed.message or "invalid answer"
+            if (
+                not parsed.retryable
+                or cp.output_retries >= MAX_OUTPUT_RETRIES
+                or cp.step >= version["max_steps"]
+            ):
+                return _failed(parsed.error_code or "invalid_output", problem)
+            cp.output_retries += 1
+            cp.messages.append(UserMessage(retry_hint(version, problem)))
         # The turn is durable before any tool it asked for runs.
         await save()
+
+
+def _record_turn(llm: Span, ref: ModelRef, turn: ModelTurn) -> None:
+    llm.cost_usd = cost_usd(str(ref), turn.usage)
+    llm.output = {
+        "text": turn.text,
+        "tool_calls": [{"name": c.name, "args": c.args} for c in turn.tool_calls],
+    }
+    llm.attrs.update(
+        model=turn.model,
+        cached_input_tokens=turn.usage.cached_input_tokens,
+        price_known=llm.cost_usd is not None,
+    )
+    if turn.ttft_ms is not None:
+        llm.attrs["ttft_ms"] = turn.ttft_ms
+    llm.input_tokens = turn.usage.input_tokens + turn.usage.cached_input_tokens
+    llm.output_tokens = turn.usage.output_tokens
+
+
+def _retry(lease: Lease, exc: ModelError, *, paid: bool) -> ProviderRetry | None:
+    """A ProviderRetry for a standalone run whose failure is worth another try, else
+    None (the run fails now). Eval trial runs never retry in-run: the eval retries the
+    trial with a fresh run (app/runtime/evals.py)."""
+    if lease.eval_id or exc.code not in RETRYABLE_CODES:
+        return None
+    if not run_retry_allowed(lease.retries, paid=paid, definitive=exc.status is not None):
+        return None
+    return ProviderRetry(exc.code, str(exc), exc.retry_after)
+
+
+def replay_match(
+    recorded: dict[str, dict[str, Any]], step: int, index: int, call: ToolCall
+) -> tuple[str, dict[str, Any]] | None:
+    """The recorded execution to replay for a call: the one at the same place in the
+    run if it is the same call (`exact`), else any recording of the same tool with the
+    same arguments (`matched`), wherever it sat. None when nothing matches."""
+    entry = recorded.get(f"{step}:{index}")
+    if entry and entry["tool"] == call.name and entry["args"] == call.args:
+        return "exact", entry
+    for key in sorted(recorded):
+        entry = recorded[key]
+        if entry["tool"] == call.name and entry["args"] == call.args:
+            return "matched", entry
+    return None
 
 
 async def _run_remote(
@@ -479,22 +605,38 @@ async def _run_remote(
 
     result: dict[str, Any]
     ok = False
+    connection = None
     try:
         if hub is None:
             raise ConduitUnavailable(
                 "conduit_disabled",
                 "Conduit tools are disabled on this server (TRACEBASE_SECRETS_KEY is unset).",
             )
-        connection = await hub.connection(pool, project)
+        # W9: the agent's own Conduit identity if it has one, and the context Conduit
+        # shows its approvers (run link, caller, idempotency key).
+        context = await run_context(pool, run_id)
+        connection = await hub.connection(pool, project, context.agent_id)
         if connection is None:
             raise ConduitUnavailable(
                 "conduit_not_connected", "This project has no Conduit connection."
             )
-        out = await hub.client.call(connection, tool.remote, call.args, trace_id=run_id)
+        out = await hub.client.call(
+            connection,
+            tool.remote,
+            call.args,
+            meta=context.meta(cp.step, index),
+            risk=tool.risk,
+        )
     except ConduitUnavailable as exc:
         span.attrs["error"] = exc.code
+        if exc.transient:
+            # A hiccup, not an answer: never saved as a case's recorded outcome.
+            span.attrs["conduit_transient"] = True
+        if hub is not None and connection is not None:
+            await hub.note(pool, connection, exc)
         result = {"error": exc.code, "message": exc.message, "tool": call.name}
     else:
+        await hub.note(pool, connection, None)
         span.attrs.update(latency_ms=out.latency_ms, conduit_decision=out.decision)
         if out.audit_id is not None:
             span.attrs["audit_id"] = out.audit_id
@@ -544,9 +686,27 @@ async def _run_tool(
             " retried; check its effect before calling it again.",
         }
     else:
+        context = ToolContext(
+            run_id=run_id,
+            step=cp.step,
+            index=index,
+            idempotency_key=f"{run_id}:{cp.step}:{index}",
+        )
+        limit = get_settings().tool_timeout_seconds
         try:
-            result = tool.run(call.args)
+            # A thread, so a slow or blocking tool can't stall the event loop, and a
+            # deadline, so it can't stall the run. A timed-out thread can't be killed:
+            # it is left to finish, and its result is discarded.
+            async with asyncio.timeout(limit):
+                result = await asyncio.to_thread(tool.run, call.args, context)
             span.status = "ok"
+        except TimeoutError:
+            span.attrs["error"] = "tool_timeout"
+            result = {
+                "error": "tool_timeout",
+                "tool": call.name,
+                "message": f"The tool didn't finish within {limit:g} s.",
+            }
         except ToolArgsError as exc:
             result = {"error": "invalid_args", "details": exc.errors}
         except Exception as exc:
