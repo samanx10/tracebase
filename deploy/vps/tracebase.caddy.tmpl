@@ -1,0 +1,46 @@
+# Tracebase sites for the shared Caddy edge. deploy/vps/deploy.sh renders this from .env
+# (replacing __TRACEBASE_WEB_HOST__ and __TRACEBASE_API_HOST__) and installs it as
+# /srv/edge/sites/tracebase.caddy. Edit the template, not the rendered copy.
+#
+# Snippet names are global across every site file on the box: keep the tracebase_ prefix.
+
+(tracebase_common) {
+	# Compress everything except event streams, which must reach the browser unbuffered.
+	@tracebase_compress not header Accept text/event-stream
+	encode @tracebase_compress zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()"
+		-Server
+		-X-Powered-By
+	}
+
+	log {
+		output stdout
+		format json
+	}
+}
+
+# The web app. The browser only ever talks to this host; live run progress (SSE) is
+# proxied by the web server, so it must be flushed as it arrives.
+__TRACEBASE_WEB_HOST__ {
+	import tracebase_common
+	header X-Frame-Options "DENY"
+
+	reverse_proxy tracebase-web:3002 {
+		flush_interval -1
+	}
+}
+
+# The API, for CI and scripts using API tokens (docs/CI-GATE.md). The web app reaches it
+# over the private network instead.
+__TRACEBASE_API_HOST__ {
+	import tracebase_common
+
+	reverse_proxy tracebase-api:8000 {
+		flush_interval -1
+	}
+}

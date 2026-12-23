@@ -5,6 +5,9 @@ account and pays for no model calls: users bring their own model keys (BYOK), an
 without a key they get the offline fake models. Google Cloud is one option, documented
 below; nothing in the product depends on it.
 
+**On one VPS** (Docker, Caddy with automatic https, backups, and Conduit on the same
+box): [docs/VPS.md](VPS.md), the step-by-step runbook for `deploy/vps/`.
+
 ## Anywhere: two containers and a database
 
 What you run:

@@ -3,3 +3,12 @@
 
 # Joint local stack: generated dev keys
 /deploy/joint/.joint.env
+
+# VPS deployment (deploy/vps): secrets, local overrides and state
+/deploy/vps/.env
+/deploy/vps/.env.*
+!/deploy/vps/.env.example
+/deploy/vps/compose.override.yml
+/deploy/vps/.deploy-history
+/deploy/vps/edge/.env
+/deploy/vps/edge/sites/

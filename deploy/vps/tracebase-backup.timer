@@ -1,0 +1,12 @@
+# Runs tracebase-backup.service every night at 03:15 (server time), within 15 minutes.
+# A run missed while the machine was off happens at the next boot.
+[Unit]
+Description=Nightly Tracebase database backup
+
+[Timer]
+OnCalendar=*-*-* 03:15:00
+RandomizedDelaySec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

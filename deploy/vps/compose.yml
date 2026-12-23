@@ -1,0 +1,267 @@
+# Tracebase on one VPS, behind the shared Caddy edge (deploy/vps/edge). Runbook: docs/VPS.md.
+#
+#   deploy/vps/deploy.sh            pull images, migrate, start, install the Caddy site
+#   deploy/vps/deploy.sh --build    build the images on this machine instead
+#
+# Values come from deploy/vps/.env (deploy/vps/init-env.sh writes it; compose reads it
+# because it sits next to this file). Nothing here publishes a port: only Caddy does, and
+# it reaches the web app and the API over the external `edge` network.
+#
+# Every name on the shared `edge` network is visible to every stack on the box (Conduit's
+# too), and compose registers service names there as well as aliases. So the services
+# that join `edge` have names no other stack uses (tracebase-web, tracebase-api,
+# tracebase-worker), and the database is reached as tracebase-db on the private network.
+#
+# Extra API settings (RUN_RETENTION_DAYS, PROJECT_MAX_RUNNING, ...; docs/DEPLOYMENT.md)
+# go in deploy/vps/compose.override.yml (git-ignored), which the scripts load when present.
+name: tracebase
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+x-hardening: &hardening
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+
+x-api-image: &api-image
+  image: ${IMAGE_REGISTRY:-ghcr.io/samanx10}/tracebase-api:${IMAGE_TAG:-latest}
+  build:
+    context: ../../api
+
+# What the API process and the standalone worker both read (api/app/config.py).
+x-api-env: &api-env
+  DATABASE_URL: postgresql://tracebase:${POSTGRES_PASSWORD:?run deploy/vps/init-env.sh}@tracebase-db:5432/tracebase
+  # Tokens are minted by the web app; the API fetches its public keys over the private
+  # network but checks `iss` against the public origin the browser uses.
+  AUTH_JWKS_URL: http://tracebase-web:3002/api/auth/jwks
+  AUTH_ISSUER: https://${TRACEBASE_WEB_HOST:?set TRACEBASE_WEB_HOST in .env}
+  CORS_ORIGINS: https://${TRACEBASE_WEB_HOST}
+  # Seals users' model keys (BYOK), Conduit secrets and webhook signing secrets.
+  TRACEBASE_SECRETS_KEY: ${TRACEBASE_SECRETS_KEY:?run deploy/vps/init-env.sh}
+  TRACEBASE_INSECURE_DEV_SECRETS: "false"
+  # Run links Conduit shows its approvers ("Open run in Tracebase").
+  TRACEBASE_WEB_URL: https://${TRACEBASE_WEB_HOST}
+  # Server-side fetches to private addresses stay refused unless you opt in (docs/VPS.md).
+  CONDUIT_URL_ALLOW_PRIVATE: ${CONDUIT_URL_ALLOW_PRIVATE:-false}
+  MODEL_BASE_URL_ALLOW_PRIVATE: "false"
+  WEBHOOK_URL_ALLOW_PRIVATE: "false"
+  ALLOW_PENDING_MIGRATIONS: "false"
+  WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-4}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  LOG_FORMAT: json
+  # Vertex AI stays off: GOOGLE_CLOUD_PROJECT is deliberately not passed.
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: tracebase
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run deploy/vps/init-env.sh}
+      POSTGRES_DB: tracebase
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    command:
+      - postgres
+      - -c
+      - shared_buffers=128MB
+      - -c
+      - max_connections=100
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks:
+      private:
+        aliases: [tracebase-db]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tracebase -d tracebase"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+    shm_size: 128m
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          memory: ${DB_MEM_LIMIT:-768m}
+    logging: *logging
+
+  # One-shot: the API's SQL migrations (advisory-locked, safe to re-run).
+  migrate:
+    <<: [*api-image, *hardening]
+    command: ["python", "-m", "app.migrate"]
+    restart: "no"
+    environment:
+      DATABASE_URL: postgresql://tracebase:${POSTGRES_PASSWORD}@tracebase-db:5432/tracebase
+      LOG_FORMAT: json
+    read_only: true
+    tmpfs: [/tmp]
+    networks: [private]
+    depends_on:
+      db:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 256m
+    logging: *logging
+
+  # One-shot: Better Auth's tables. The web runtime image is standalone and has no CLI,
+  # so this runs from the web Dockerfile's build stage (same layers, its own image).
+  auth-migrate:
+    image: ${IMAGE_REGISTRY:-ghcr.io/samanx10}/tracebase-auth-migrate:${IMAGE_TAG:-latest}
+    build:
+      context: ../../web
+      target: build
+    command: ["pnpm", "auth:migrate"]
+    restart: "no"
+    environment:
+      DATABASE_URL: postgres://tracebase:${POSTGRES_PASSWORD}@tracebase-db:5432/tracebase
+      BETTER_AUTH_URL: https://${TRACEBASE_WEB_HOST}
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?run deploy/vps/init-env.sh}
+      AUTH_IP_HEADERS: ${AUTH_IP_HEADERS:-x-forwarded-for}
+      NODE_ENV: production
+    security_opt:
+      - no-new-privileges:true
+    networks: [private]
+    depends_on:
+      db:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 768m
+    logging: *logging
+
+  tracebase-api:
+    <<: [*api-image, *hardening]
+    restart: unless-stopped
+    environment:
+      <<: *api-env
+      HOST: 0.0.0.0
+      PORT: "8000"
+      # Caddy is the only peer that can reach this port; trust its X-Forwarded-*.
+      FORWARDED_ALLOW_IPS: "*"
+      # The job-queue worker runs inside this process unless you run the separate
+      # `tracebase-worker` service (COMPOSE_PROFILES=worker and API_WORKER_ENABLED=false).
+      WORKER_ENABLED: ${API_WORKER_ENABLED:-true}
+    read_only: true
+    tmpfs: [/tmp]
+    networks:
+      private: {}
+      edge:
+        aliases: [tracebase-api]
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=4)"
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      tracebase-web:
+        condition: service_started
+    stop_grace_period: 15s
+    deploy:
+      resources:
+        limits:
+          memory: ${API_MEM_LIMIT:-768m}
+    logging: *logging
+
+  # Optional standalone worker (profile `worker`). Off by default: the API embeds one,
+  # and its /readyz then covers the worker too.
+  tracebase-worker:
+    <<: [*api-image, *hardening]
+    profiles: [worker]
+    command: ["python", "-m", "app.worker"]
+    restart: unless-stopped
+    environment:
+      <<: *api-env
+    read_only: true
+    tmpfs: [/tmp]
+    networks:
+      private: {}
+      # Only to reach a Conduit gateway over `edge` (CONDUIT_URL_ALLOW_PRIVATE).
+      edge: {}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    stop_grace_period: 15s
+    deploy:
+      resources:
+        limits:
+          memory: ${WORKER_MEM_LIMIT:-512m}
+    logging: *logging
+
+  tracebase-web:
+    <<: *hardening
+    image: ${IMAGE_REGISTRY:-ghcr.io/samanx10}/tracebase-web:${IMAGE_TAG:-latest}
+    build:
+      context: ../../web
+    restart: unless-stopped
+    environment:
+      PORT: "3002"
+      DATABASE_URL: postgres://tracebase:${POSTGRES_PASSWORD}@tracebase-db:5432/tracebase
+      BETTER_AUTH_URL: https://${TRACEBASE_WEB_HOST}
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET}
+      # Caddy replaces any client-sent X-Forwarded-For with the real peer address.
+      AUTH_IP_HEADERS: ${AUTH_IP_HEADERS:-x-forwarded-for}
+      AUTH_TRUSTED_PROXIES: ${AUTH_TRUSTED_PROXIES:-}
+      # Server-side calls go straight to the API; CI uses the public API host.
+      API_URL: http://tracebase-api:8000
+      API_PUBLIC_URL: https://${TRACEBASE_API_HOST:?set TRACEBASE_API_HOST in .env}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      EMAIL_FROM: ${EMAIL_FROM:-}
+      # Local smoke tests only; deploy.sh refuses it on a public host.
+      EMAIL_LOG_LINKS: ${EMAIL_LOG_LINKS:-false}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
+      SITE_GITHUB_URL: ${SITE_GITHUB_URL:-}
+      SITE_CONTACT: ${SITE_CONTACT:-}
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /app/.next/cache:mode=1777
+    networks:
+      private: {}
+      edge:
+        aliases: [tracebase-web]
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3002/login').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    depends_on:
+      auth-migrate:
+        condition: service_completed_successfully
+    deploy:
+      resources:
+        limits:
+          memory: ${WEB_MEM_LIMIT:-512m}
+    logging: *logging
+
+volumes:
+  pgdata:
+
+networks:
+  private: {}
+  edge:
+    external: true
+    name: edge

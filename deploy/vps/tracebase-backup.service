@@ -1,0 +1,20 @@
+# Nightly Tracebase database backup (deploy/vps/backup.sh). Install (docs/VPS.md, Backups):
+#   sudo cp deploy/vps/tracebase-backup.{service,timer} /etc/systemd/system/
+#   sudo systemctl edit tracebase-backup.service   # only if User or the path differ
+#   sudo systemctl daemon-reload && sudo systemctl enable --now tracebase-backup.timer
+[Unit]
+Description=Tracebase database backup
+Wants=network-online.target
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+# The account that runs deploy.sh: a member of the docker group that owns BACKUP_DIR.
+User=deploy
+Group=docker
+WorkingDirectory=/srv/apps/tracebase
+ExecStart=/srv/apps/tracebase/deploy/vps/backup.sh
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

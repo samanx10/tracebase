@@ -1,0 +1,75 @@
+name: Release images
+
+# Builds the three images deploy/vps/compose.yml runs and pushes them to GHCR:
+#   ghcr.io/<owner>/tracebase-api           API, worker and the `app.migrate` job
+#   ghcr.io/<owner>/tracebase-web           Next.js standalone server
+#   ghcr.io/<owner>/tracebase-auth-migrate  web build stage, runs `pnpm auth:migrate`
+# Tags: sha-<short>, latest (main only), and 1.2.3 + 1.2 + v1.2.3 for a v1.2.3 tag.
+# On the VPS: IMAGE_TAG=<tag> deploy/vps/deploy.sh (docs/VPS.md).
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  image:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: api
+            context: api
+            target: ''
+          - name: web
+            context: web
+            target: ''
+          - name: auth-migrate
+            context: web
+            target: build
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/tracebase-${{ matrix.name }}
+          tags: |
+            type=sha,prefix=sha-
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=ref,event=tag
+          labels: |
+            org.opencontainers.image.title=tracebase-${{ matrix.name }}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          target: ${{ matrix.target }}
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=tracebase-${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=tracebase-${{ matrix.name }}
+          provenance: false

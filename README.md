@@ -166,7 +166,7 @@ docker compose --profile full up --build          # API :8000, web :3002
 
 The `migrate` and `auth-migrate` services apply the API and auth schemas before the API and web start. With no email provider configured, the compose web service logs sign-in and verification links to its container log (`EMAIL_LOG_LINKS=true`, for local use only).
 
-Without `TRACEBASE_SECRETS_KEY`, this dev-only stack seals keys with a public development key (logged at startup); never do that in production. Other hosts: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+Without `TRACEBASE_SECRETS_KEY`, this dev-only stack seals keys with a public development key (logged at startup); never do that in production. Other hosts: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md); one server with Docker, Caddy and backups (alongside Conduit): [docs/VPS.md](docs/VPS.md).
 
 ---
 
