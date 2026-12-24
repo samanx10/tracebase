@@ -119,7 +119,55 @@ class Comparison:
     baseline: list[Score] = field(default_factory=list)
 
 
-def gate(cases: list[Comparison], tolerance: Decimal = Decimal(0)) -> Verdict:
+@dataclass(frozen=True)
+class SideCost:
+    """What one version's trials cost. `mean` is None when any trial's cost is unknown."""
+
+    mean: Decimal | None
+    unpriced: int = 0
+
+
+def _usd(value: Decimal) -> str:
+    """Six places at most, two at least: $0.00155, $0.10."""
+    whole, _, places = f"{value:.6f}".partition(".")
+    return f"${whole}.{places.rstrip('0').ljust(2, '0')}"
+
+
+def cost_rule(
+    candidate: SideCost, baseline: SideCost, limit: Decimal | None
+) -> tuple[str | None, str | None]:
+    """(why cost blocks the candidate, or a note for the verdict). At most one is set.
+
+    Cost can only be compared when every trial on both sides has a known price, and as a
+    percentage only when live costs something. Otherwise the gate says it didn't compare,
+    rather than blocking or passing in silence."""
+    if candidate.mean is None or baseline.mean is None:
+        n = candidate.unpriced + baseline.unpriced
+        return None, f"Cost not compared: {n} trial{'' if n == 1 else 's'} with no known price"
+    spent = f"{_usd(baseline.mean)} to {_usd(candidate.mean)}"
+    if baseline.mean == 0:
+        if candidate.mean == 0:
+            return None, None
+        return None, f"Cost not compared: live is free, cost per run went from {spent}"
+    change = (candidate.mean - baseline.mean) / baseline.mean
+    allowed = "no limit" if limit is None else f"limit +{(limit * 100).normalize():f}%"
+    if limit is not None and change > limit:
+        # Two places when one would round onto the limit itself ("up 15.0%, limit +15%").
+        shown = f"{change * 100:.1f}"
+        if Decimal(shown) <= limit * 100:
+            shown = f"{change * 100:.4f}"
+        return f"Cost per run up {shown}% ({spent}), {allowed}", None
+    return None, f"Cost per run {change * 100:+.1f}% ({spent}), {allowed}"
+
+
+def gate(
+    cases: list[Comparison],
+    tolerance: Decimal = Decimal(0),
+    *,
+    costs: tuple[SideCost, SideCost] | None = None,
+    max_cost_increase: Decimal | None = None,
+) -> Verdict:
+    """`costs` is (candidate, baseline); without it, cost is left out of the verdict."""
     if not cases or any(not c.candidate or len(c.candidate) != len(c.baseline) for c in cases):
         raise ValueError("Gate requires complete paired trials")
     blockers: list[str] = []
@@ -169,6 +217,12 @@ def gate(cases: list[Comparison], tolerance: Decimal = Decimal(0)) -> Verdict:
     # Compare full precision before rounding the persisted means.
     if base - cand > tolerance:
         blockers.append(f"Mean drop {base - cand:.4f} exceeds tolerance {tolerance:.4f}")
+    if costs is not None:
+        blocker, note = cost_rule(*costs, max_cost_increase)
+        if blocker:
+            blockers.append(blocker)
+        if note:
+            changes.insert(0, note)
     summary = f"Candidate mean {cand:.4f}, baseline {base:.4f}, tolerance {tolerance:.4f}"
     return Verdict(
         "fail" if blockers else "pass",
@@ -185,7 +239,7 @@ async def execute_eval(pool: DbPool, models: ModelRouter, eval_id: str, lease: L
             "UPDATE eval_runs SET status = 'running' WHERE id = %s"
             " AND status IN ('queued', 'running')"
             " RETURNING project_id, agent_id, candidate_version_id, baseline_version_id,"
-            " created_by, trials, use_cache, tolerance, cancel_requested_at",
+            " created_by, trials, use_cache, tolerance, max_cost_increase, cancel_requested_at",
             (eval_id,),
         )
         ev = await cur.fetchone()
@@ -219,7 +273,10 @@ async def execute_eval(pool: DbPool, models: ModelRouter, eval_id: str, lease: L
         results = await _run_trials(pool, models, lease, ev, eval_id, versions, slots, concurrency)
         for (scores, *_), score in zip(slots, results, strict=True):
             scores.append(score)
-        verdict = gate(rows, ev["tolerance"])
+        costs = await _trial_costs(pool, eval_id, ev)
+        verdict = gate(
+            rows, ev["tolerance"], costs=costs, max_cost_increase=ev["max_cost_increase"]
+        )
     except (LeaseLost, ProviderRetry, OperationalError, InterfaceError, PoolTimeout):
         raise
     except EvalCancelled:
@@ -251,17 +308,40 @@ async def execute_eval(pool: DbPool, models: ModelRouter, eval_id: str, lease: L
     async with fenced(pool, lease) as conn:
         await conn.execute(
             "UPDATE eval_runs SET status = 'done', verdict = %s, reasons = %s, case_count = %s,"
-            " candidate_score = %s, baseline_score = %s, finished_at = now() WHERE id = %s",
+            " candidate_score = %s, baseline_score = %s, candidate_cost_usd = %s,"
+            " baseline_cost_usd = %s, finished_at = now() WHERE id = %s",
             (
                 verdict.verdict,
                 Jsonb(verdict.reasons),
                 len(cases),
                 verdict.candidate,
                 verdict.baseline,
+                costs[0].mean,
+                costs[1].mean,
                 eval_id,
             ),
         )
         await notify.eval_finished(conn, eval_id)
+
+
+async def _trial_costs(pool: DbPool, eval_id: str, ev: dict[str, Any]) -> tuple[SideCost, SideCost]:
+    """Mean cost per trial on (candidate, baseline). A cached trial counts what its
+    original run cost: the question is what the version costs, not what this eval spent."""
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "SELECT t.version_id, avg(r.cost_usd) AS mean,"
+            " count(*) FILTER (WHERE r.cost_usd IS NULL) AS unpriced"
+            " FROM eval_results t JOIN runs r ON r.id = t.run_id"
+            " WHERE t.eval_id = %s GROUP BY t.version_id",
+            (eval_id,),
+        )
+        found = {r["version_id"]: r for r in await cur.fetchall()}
+
+    def side(version_id: str) -> SideCost:
+        row = found[version_id]
+        return SideCost(None if row["unpriced"] else row["mean"], row["unpriced"])
+
+    return side(ev["candidate_version_id"]), side(ev["baseline_version_id"])
 
 
 def _ref(model: str) -> str:

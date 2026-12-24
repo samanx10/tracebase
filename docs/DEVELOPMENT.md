@@ -161,7 +161,9 @@ output preset, a sample input and optional starter cases. The short name gets a 
   which round-trips through import. `PATCH /agents/{id}/cases/{case_id}` edits name and
   expectations and stales passing gates. A run from an older version can be saved as an
   input-only case.
-- **Release policy** per agent: `{trials: 1|3|5, tolerance: 0..0.5}`, copied into each eval.
+- **Release policy** per agent: `{trials: 1|3|5, tolerance: 0..0.5, max_cost_increase:
+  0..10 or null}`, copied into each eval. `max_cost_increase` 0.15 is +15%; null means no
+  limit; left out, the server's `GATE_MAX_COST_INCREASE` (0.15) applies.
 - `PATCH /agents/{id}` renames, sets the sample input or release policy, archives or
   restores. An archived agent refuses new runs, versions and evals with 409
   `agent_archived` and is hidden from lists and metrics.
@@ -356,6 +358,10 @@ The gate reports blocking reasons in this order.
 4. The unrounded mean drop cannot exceed `GATE_TOLERANCE`, a fraction between
    zero and one with at most four decimal places. Ordinary partial regressions
    count toward the mean. A missing or interrupted comparison cannot pass.
+5. The candidate's mean cost per trial cannot rise more than the allowed increase over
+   live's (15% by default). A cached trial counts what its original run cost. Cost is
+   not compared, and the verdict says so, when any trial has no known price or when
+   live costs nothing (a free model has no percentage to rise from).
 
 An eval becomes stale if the suite or live version changes. A cached verdict
 is never reused. A new evaluation always computes the gate against its own

@@ -124,19 +124,22 @@ function RenameAgent({ agentId, name }: { agentId: string; name: string }) {
 }
 
 /**
- * How strict the gate is for this agent: trials per case and the tolerance on the
- * score. Changing it makes passing evals stale. Saving needs the right to promote.
+ * How strict the gate is for this agent: trials per case, the tolerance on the score
+ * and the allowed rise in cost per run. Changing it makes passing evals stale. Saving needs the right to promote.
  */
 export function ReleasePolicyForm({
   agentId,
   policy,
   serverTolerance,
+  serverCostLimit,
   deniedReason,
 }: {
   agentId: string;
   policy: ReleasePolicy | null | undefined;
   /** The tolerance evals get without a policy (from the latest eval), as a fraction. */
   serverTolerance: number | null;
+  /** The same for the cost limit. */
+  serverCostLimit: number | null;
   deniedReason: string | null;
 }) {
   const id = useId();
@@ -147,6 +150,8 @@ export function ReleasePolicyForm({
   }, { error: null });
   const trials = policy?.trials ?? 3;
   const tolerance = Math.round(((policy?.tolerance ?? serverTolerance ?? 0) * 100 + Number.EPSILON) * 10) / 10;
+  // null is "no limit" in a policy; only a missing value falls back to the server's.
+  const costLimit = policy?.max_cost_increase === undefined ? (serverCostLimit ?? 0.15) : policy.max_cost_increase;
   return (
     <form
       className="flex flex-wrap items-end gap-4"
@@ -192,6 +197,23 @@ export function ReleasePolicyForm({
           className="w-28 border-line-strong bg-bg/60 font-mono"
         />
       </div>
+      <div className="flex flex-col gap-1.5">
+        <Label htmlFor={`${id}-cost`} className="text-xs font-normal text-muted">
+          Cost increase limit (%)
+        </Label>
+        <Input
+          id={`${id}-cost`}
+          name="cost"
+          type="number"
+          min={0}
+          max={1000}
+          step="any"
+          placeholder="No limit"
+          defaultValue={costLimit === null ? "" : Number((costLimit * 100).toFixed(2))}
+          disabled={Boolean(deniedReason)}
+          className="w-32 border-line-strong bg-bg/60 font-mono"
+        />
+      </div>
       <Button type="submit" size="md" disabled={pending || Boolean(deniedReason)}>
         {pending ? "Saving…" : "Save policy"}
       </Button>
@@ -200,7 +222,7 @@ export function ReleasePolicyForm({
       </p>
       <p className="w-full max-w-2xl text-xs text-dim">
         {deniedReason ??
-          "More trials catch flaky regressions at more cost: each eval runs every case this many times on both versions. The candidate may score this many points below live and still pass."}
+          "More trials catch flaky regressions at more cost: each eval runs every case this many times on both versions. The candidate may score this many points below live, and cost this much more per run, and still pass. Leave the cost limit empty for none."}
       </p>
     </form>
   );

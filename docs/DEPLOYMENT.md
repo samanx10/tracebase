@@ -93,6 +93,13 @@ answer 403 `role_required` in that window. Migration 018 replaces the
 `conduit_connections` primary key with `UNIQUE NULLS NOT DISTINCT (project_id, agent_id)`
 (Postgres 15+) and renames old `denied` Conduit decisions to `rejected`.
 
+### Upgrading to the gate's cost limit
+
+Apply migration 019 before starting the new API. Stop old workers first: they would
+finish evals without the cost rule. From then on a new eval also fails when the candidate
+costs more than 15% more per run than live. `GATE_MAX_COST_INCREASE` changes that default
+(`0.15` = +15%, up to `10`); an agent's release policy can set its own limit, or none.
+
 ## Option: Google Cloud (Cloud Run + Cloud SQL)
 
 What you run, why you run it, and what happens when you do. Read it top to bottom the

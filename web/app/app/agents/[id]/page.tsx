@@ -319,6 +319,7 @@ async function Agent({ params, searchParams }: PageProps<"/app/agents/[id]">) {
           agentId={agent.id}
           policy={agent.release_policy}
           serverTolerance={evals[0]?.tolerance ?? null}
+          serverCostLimit={evals[0]?.max_cost_increase ?? null}
           deniedReason={archived ? "Restore the agent to change its policy." : promoteDenied}
         />
       </Section>

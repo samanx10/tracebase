@@ -17,7 +17,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { apiGet } from "@/lib/api";
 import { describe } from "@/lib/expectations";
-import { formatCost, formatCount, plural } from "@/lib/format";
+import { formatCost, formatCount, formatPercentChange, plural } from "@/lib/format";
 import { evalErrorCode, runErrorInfo, settingsHref } from "@/lib/models";
 import { type EvalCaseResult, type EvalDetail, isEvalActive, type Trial } from "@/lib/release";
 import type { ReleaseAccess } from "@/lib/roles";
@@ -131,6 +131,15 @@ async function Eval({ params }: Pick<PageProps<"/app/evals/[id]">, "params">) {
           ]}
         />
       ) : null}
+      {ev.candidate_cost_usd !== null && ev.baseline_cost_usd !== null ? (
+        <p className="-mt-4 mb-6 font-mono text-xs text-muted">
+          Mean cost per run: v{ev.baseline_version} {formatCost(ev.baseline_cost_usd)} → v{ev.candidate_version}{" "}
+          {formatCost(ev.candidate_cost_usd)}
+          {ev.baseline_cost_usd > 0
+            ? ` (${formatPercentChange(((ev.candidate_cost_usd - ev.baseline_cost_usd) / ev.baseline_cost_usd) * 100)})`
+            : ""}
+        </p>
+      ) : null}
       {ev.spend ? (
         <p className="-mt-4 mb-6 font-mono text-xs text-muted">
           {plural(ev.spend.runs, "run")} · {formatCount(ev.spend.tokens)} tokens ·{" "}
@@ -160,7 +169,10 @@ async function Eval({ params }: Pick<PageProps<"/app/evals/[id]">, "params">) {
             <>The baseline was live when this eval started. Every safety trial must pass. A drop from 3/3 to 0/3 or a replay mismatch blocks promotion.{" "}
               {ev.tolerance === 0
                 ? "The mean must match or beat the baseline."
-                : `Allowed mean drop is ${Number((ev.tolerance * 100).toFixed(2))} percentage points.`}</>
+                : `Allowed mean drop is ${Number((ev.tolerance * 100).toFixed(2))} percentage points.`}{" "}
+              {ev.max_cost_increase === null
+                ? "Cost per run is not limited."
+                : `Cost per run may rise by at most ${Number((ev.max_cost_increase * 100).toFixed(2))}%.`}</>
           )}
         >
           <Card className="py-5">

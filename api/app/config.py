@@ -67,6 +67,9 @@ class Settings(BaseSettings):
     # Public demo: runs allowed per demo session (the plan's Day 1 cap).
     demo_run_limit: int = 5
     gate_tolerance: Decimal = Field(default=Decimal("0"), ge=0, le=1, decimal_places=4)
+    # How much more a candidate's mean cost per run may be than live's: 0.15 = +15%.
+    # An agent's release policy can set its own limit, or none.
+    gate_max_cost_increase: Decimal = Field(default=Decimal("0.15"), ge=0, le=10, decimal_places=4)
     # Each case can run three times on each version.
     demo_eval_limit: int = 3
 

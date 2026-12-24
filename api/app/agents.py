@@ -128,6 +128,20 @@ class ReleasePolicy(BaseModel):
 
     trials: Literal[1, 3, 5] = 3
     tolerance: float = Field(default=0.0, ge=0.0, le=0.5)
+    # 0.15 = the candidate may cost 15% more per run than live. null: no limit.
+    # Left out: the server default (GATE_MAX_COST_INCREASE).
+    max_cost_increase: float | None = Field(default=None, ge=0.0, le=10.0)
+
+    @field_validator("max_cost_increase")
+    @classmethod
+    def four_places(cls, value: float | None) -> float | None:
+        # As stored on the eval, so the two compare equal.
+        return None if value is None else round(value, 4)
+
+    def stored(self) -> dict[str, Any]:
+        """The policy as saved. "No limit" (null) and "not set" stay different."""
+        unset = {"max_cost_increase"} - self.model_fields_set
+        return self.model_dump(exclude=unset)
 
 
 class AgentCreate(BaseModel):
@@ -683,7 +697,7 @@ async def update_agent(
                 params.append(_jsonb(body.sample_input))
             if "release_policy" in sent:
                 sets.append("release_policy = %s")
-                params.append(_jsonb(body.release_policy and body.release_policy.model_dump()))
+                params.append(_jsonb(body.release_policy and body.release_policy.stored()))
             if "archived" in sent and body.archived is not None:
                 if body.archived and row["archived_at"] is None:
                     sets.append("archived_at = now(), archived_by = %s")

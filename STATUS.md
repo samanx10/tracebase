@@ -22,7 +22,7 @@ _Updated 2026-12-24 (Phase 8: templates and generic input/output, cases at scale
 | F6 | Save as case | N | Finished runs snapshot completed tool calls and their expectations (JSON-path checks; the triage category is one). Cases also come in bulk: import JSONL, CSV or one input per line (500 rows, dry run, per-row report), export JSONL that round-trips, edit name and expectations (stales passing gates). A run from an older version saves input-only; a run with a temporary Conduit failure can't be saved with its recordings. Seeded cases still use live tools |
 | F7 | New version | N | Full-page editor from any version (`?base=vN`) with a local draft, a live line diff and "Save and eval against live"; edit prompt, model, tools, steps and output contract; identical content refused; numbered under a row lock. `Idempotency-Key` on version, run and eval creation. **Gap:** no arbitrary `?a=&b=` diff between two saved versions |
 | F8 | Evals | N | JSON-path checks (`equals`, `contains`, `one_of`, `exists`), schema checks, and required and forbidden tools. Per-check evidence stored. [Offline regression suite](docs/DEVELOPMENT.md#regression-suite) covers 25 cases. Frozen suites; 1, 3 or 5 resumable trials per side from the agent's release policy, run 4 at a time. An eval that hits a provider 429 mid-way re-enqueues and reaches a verdict (tested); evals can be cancelled and resumed. Matching results reuse the original trace. Fresh reruns can bypass the cache. **Gap:** no LLM-judge scoring for free text |
-| F9 | Gate | N | Rejects failed safety trials, replay mismatches (high-risk and Conduit tools only; a low-risk local tool with no recording runs live and is reported as a change), 3/3 to 0/3 regressions and mean drops above the agent's tolerance. CI can read the verdict with an API token (`docs/CI-GATE.md`). Deterministic offline A/A checks validate release logic only. Tolerance is uncalibrated for live model variance |
+| F9 | Gate | N | Rejects failed safety trials, replay mismatches (high-risk and Conduit tools only; a low-risk local tool with no recording runs live and is reported as a change), 3/3 to 0/3 regressions, mean drops above the agent's tolerance, and a mean cost per run more than 15% over live (per-agent limit; not compared when a price is unknown or live is free). CI can read the verdict with an API token (`docs/CI-GATE.md`) or the `tracebase` command (`cli/`). Deterministic offline A/A checks validate release logic only. Tolerance is uncalibrated for live model variance |
 | F10 | Promote and roll back | N | Promotion needs an unused passing eval against the current live version and suite under the agent's release policy; compare-and-set pointer flip; append-only history; rollback undoes the last promotion. Admins only unless the project lets members promote; both ask for confirmation with the evidence |
 | F11 | Metrics | N | Per-version runs, success rate, p50/p95, tokens, known cost plus a count of unpriced runs, eval spend, and a daily series; tries (playground runs) excluded. Computed on read over a window. **Gap:** no rollups |
 
@@ -53,7 +53,7 @@ Signal-aware shutdown releases blocked jobs. Anonymous API data is isolated by i
 1. Conduit integration runs locally only (joint compose stack); hosting is deferred. The
    local `reset_password` is still a simulation; Conduit's acts on its mock accounts.
 2. Streaming was verified through the standalone web server and API locally. Cloud Run
-   streaming and real provider timing remain unverified. Apply migrations through 018 before starting the new API: it refuses to start with pending ones.
+   streaming and real provider timing remain unverified. Apply migrations through 019 before starting the new API: it refuses to start with pending ones.
 3. Durability hasn't been exercised on the deployed service yet (the `kill -9` test ran locally).
    A run queued while every Cloud Run instance is scaled to zero waits for the next request.
 4. A low-risk tool interrupted mid-call runs again on resume (at-least-once); tools and Conduit now
@@ -67,7 +67,7 @@ Signal-aware shutdown releases blocked jobs. Anonymous API data is isolated by i
    estimates to check before relying on.
 6. Runs anywhere: compose `full` profile (db, migrate, api, web) and any container host
    plus Postgres 17 (docs/DEPLOYMENT.md). GCP scripts are one option; Vertex is off unless
-   `ENABLE_VERTEX=true`. Apply migrations through 018, run `pnpm auth:migrate` (organizations)
+   `ENABLE_VERTEX=true`. Apply migrations through 019, run `pnpm auth:migrate` (organizations)
    and set `TRACEBASE_SECRETS_KEY` before enabling BYOK and webhooks. A public https web
    origin off Vercel needs `AUTH_IP_HEADERS`. Web: Settings (keys per workspace or just me, verify, daily cap),
    provider picker in the version form, and a no-key hint beside "Eval against live".

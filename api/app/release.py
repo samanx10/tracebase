@@ -288,12 +288,15 @@ async def save_case(
 
 # ---------------------------------------------------------------- F8 + F9: eval and gate
 
-# The gate needs the agent's trial count (and tolerance, when the policy sets one), so
+# The gate needs the agent's trial count (and tolerance and cost limit, when set), so
 # changing the policy stales passing evals just as editing the suite does.
 POLICY_MATCHES = """(
     e.trials = coalesce((a.release_policy->>'trials')::int, 3)
     AND (a.release_policy->>'tolerance' IS NULL
          OR e.tolerance = (a.release_policy->>'tolerance')::numeric)
+    AND (NOT coalesce(a.release_policy ? 'max_cost_increase', false)
+         OR e.max_cost_increase IS NOT DISTINCT FROM
+            (a.release_policy->>'max_cost_increase')::numeric)
 )"""
 
 EVAL_SELECT = f"""
@@ -304,6 +307,9 @@ SELECT e.id, e.agent_id, a.name AS agent_name, e.status, e.verdict, e.reasons, e
        e.baseline_version_id, b.number AS baseline_version,
        e.created_at, e.finished_at, e.cancel_requested_at,
        e.trials, e.use_cache, e.tolerance::float8 AS tolerance,
+       e.max_cost_increase::float8 AS max_cost_increase,
+       e.candidate_cost_usd::float8 AS candidate_cost_usd,
+       e.baseline_cost_usd::float8 AS baseline_cost_usd,
        a.live_version_id = e.candidate_version_id AS candidate_is_live,
        EXISTS (SELECT FROM promotions p WHERE p.eval_id=e.id) AS promotion_used,
        {POLICY_MATCHES} AS policy_matches,
@@ -318,11 +324,18 @@ JOIN agent_versions b ON b.id = e.baseline_version_id
 """
 
 
-def _policy(agent: dict[str, Any]) -> tuple[int, float]:
+def _policy(agent: dict[str, Any]) -> tuple[int, float, float | None]:
+    """(trials per case, allowed mean drop, allowed cost increase or None for no limit)."""
     policy = agent.get("release_policy") or {}
     trials = int(policy.get("trials", DEFAULT_TRIALS))
     tolerance = policy.get("tolerance")
-    return trials, float(get_settings().gate_tolerance if tolerance is None else tolerance)
+    settings = get_settings()
+    cost = policy.get("max_cost_increase", settings.gate_max_cost_increase)
+    return (
+        trials,
+        float(settings.gate_tolerance if tolerance is None else tolerance),
+        None if cost is None else float(cost),
+    )
 
 
 @router.post("/agents/{agent_id}/evals", status_code=status.HTTP_202_ACCEPTED)
@@ -362,11 +375,11 @@ async def start_eval(
         baseline = await one(cur)
         await run_guards.require_models(request, conn, scope, candidate["model"], baseline["model"])
         await run_guards.creation_limits(conn, scope, "eval")
-        trials, tolerance = _policy(agent)
+        trials, tolerance, max_cost_increase = _policy(agent)
         await conn.execute(
             "INSERT INTO eval_runs (id, project_id, agent_id, candidate_version_id,"
-            " baseline_version_id, created_by, use_cache, tolerance, trials, idempotency_key)"
-            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            " baseline_version_id, created_by, use_cache, tolerance, max_cost_increase, trials,"
+            " idempotency_key) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
             (
                 eval_id,
                 scope.project,
@@ -376,6 +389,7 @@ async def start_eval(
                 scope.user,
                 body.use_cache,
                 tolerance,
+                max_cost_increase,
                 trials,
                 idempotency_key,
             ),

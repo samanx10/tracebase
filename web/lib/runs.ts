@@ -9,7 +9,12 @@ export type InputValue = string | Record<string, unknown>;
 
 export type OutputPreset = "triage" | "text" | "json";
 export type OutputSchema = { preset: "text" } | { preset: "json"; schema?: Record<string, unknown> };
-export type ReleasePolicy = { trials: 1 | 3 | 5; tolerance: number };
+export type ReleasePolicy = {
+  trials: 1 | 3 | 5;
+  tolerance: number;
+  /** 0.15 = +15% per run. null: no limit. Missing: the server's default. */
+  max_cost_increase?: number | null;
+};
 
 export type Agent = {
   id: string;

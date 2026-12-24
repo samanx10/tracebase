@@ -90,6 +90,11 @@ export type EvalSummary = {
   trials: number;
   use_cache: boolean;
   tolerance: number;
+  /** The allowed rise in mean cost per run (0.15 = +15%), or null when it wasn't limited. */
+  max_cost_increase: number | null;
+  /** Mean cost per trial run; null until the eval is done, or when a model has no price. */
+  candidate_cost_usd: number | null;
+  baseline_cost_usd: number | null;
 };
 
 export type ScoreDetail = {

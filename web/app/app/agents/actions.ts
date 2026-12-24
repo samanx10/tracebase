@@ -82,7 +82,19 @@ export async function updateAgent(_prev: ActionState, form: FormData): Promise<A
       if (!Number.isFinite(tolerance) || tolerance < 0 || tolerance > 0.5) {
         return { error: "Tolerance is between 0 and 50 points." };
       }
-      body = { release_policy: { trials, tolerance: Math.round(tolerance * 1000) / 1000 } };
+      // Empty means no limit, which the API takes as null.
+      const cost = field(form, "cost");
+      const costLimit = cost === "" ? null : Number(cost) / 100;
+      if (costLimit !== null && !(costLimit >= 0 && costLimit <= 10)) {
+        return { error: "The cost increase limit is between 0 and 1000%, or empty for no limit." };
+      }
+      body = {
+        release_policy: {
+          trials,
+          tolerance: Math.round(tolerance * 1000) / 1000,
+          max_cost_increase: costLimit === null ? null : Math.round(costLimit * 10_000) / 10_000,
+        },
+      };
       break;
     }
     default:
