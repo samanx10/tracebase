@@ -2,6 +2,7 @@
 
 import { Play } from "lucide-react";
 import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
 import { startTransition, useActionState, useEffect, useId, useRef, useState } from "react";
 
 import { type ActionState, startRun } from "@/app/app/run-actions";
@@ -50,8 +51,26 @@ export function RunForm({
   const [text, setText] = useState(sampleText(sample));
   const [mode, setMode] = useState<InputMode>(inputModeOf(sample));
   const live = versions.find((v) => v.is_live);
-  const [versionId, setVersionId] = useState(defaultVersionId ?? live?.id ?? "");
-  const key = useRef<string | null>(null);
+  // Null follows live. A promotion or rollback clears an older pick, so the form never
+  // keeps pointing at the version that was just replaced.
+  const [picked, setPicked] = useState(defaultVersionId ?? null);
+  const [seenLive, setSeenLive] = useState(live?.id);
+  if (seenLive !== live?.id) {
+    setSeenLive(live?.id);
+    setPicked(null);
+  }
+  const versionId = picked ?? live?.id ?? "";
+  const router = useRouter();
+  const pathname = usePathname();
+  // Then ?version= in the URL is stale too. Left there, a "Try" link to that same URL
+  // would change nothing.
+  const firstLive = useRef(live?.id);
+  useEffect(() => {
+    if (firstLive.current === live?.id) return;
+    firstLive.current = live?.id;
+    if (defaultVersionId) router.replace(pathname, { scroll: false });
+  }, [live?.id, defaultVersionId, pathname, router]);
+  const key = useRef<{ value: string; versionId: string } | null>(null);
   const box = useRef<HTMLTextAreaElement>(null);
   const id = useId();
   const chosen = versions.find((v) => v.id === versionId);
@@ -73,9 +92,9 @@ export function RunForm({
       onSubmit={(event) => {
         event.preventDefault();
         if (pending) return;
-        key.current ??= newIdempotencyKey();
+        if (key.current?.versionId !== versionId) key.current = { value: newIdempotencyKey(), versionId };
         const data = new FormData(event.currentTarget);
-        data.set("idempotencyKey", key.current);
+        data.set("idempotencyKey", key.current.value);
         startTransition(() => action(data));
       }}
     >
@@ -162,8 +181,7 @@ export function RunForm({
             value={versionId}
             disabled={pending}
             onChange={(event) => {
-              setVersionId(event.target.value);
-              changed();
+              setPicked(event.target.value);
             }}
             className="h-8 w-fit min-w-40 rounded-sm border border-line-strong bg-bg/60 px-2 font-mono text-sm text-fg focus-visible:outline-2 focus-visible:outline-accent"
           >
