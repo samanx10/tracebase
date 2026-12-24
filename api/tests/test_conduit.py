@@ -231,7 +231,11 @@ def test_connection_is_write_only_and_lists_granted_tools(client, caller, fake):
     assert tools == {"conduit.search_documents": "low", "conduit.reset_password": "high"}
     assert tested.json()["health"]["state"] == "ok"
     listed = client.get("/tools").json()
-    assert {t["name"] for t in listed["tools"]} == {"reset_password", "search_runbooks"}
+    assert {t["name"] for t in listed["tools"]} == {
+        "lookup_user",
+        "reset_password",
+        "search_runbooks",
+    }
     assert listed["conduit"]["connected"] and len(listed["conduit"]["tools"]) == 2
     assert SECRET not in json.dumps(listed)
 

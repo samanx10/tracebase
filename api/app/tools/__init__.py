@@ -18,6 +18,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ValidationError
 
 from app.runtime.model import ToolSpec
+from app.tools.directory import LookupUserArgs, lookup_user
 from app.tools.reset import ResetArgs, simulate_reset
 from app.tools.runbooks import SearchRunbooksArgs, search_runbooks
 
@@ -67,6 +68,16 @@ def _spec(name: str, description: str, args_model: type[BaseModel]) -> ToolSpec:
 
 
 REGISTRY: dict[str, Tool] = {
+    "lookup_user": Tool(
+        spec=_spec(
+            "lookup_user",
+            "Look up one test user at acme.test in the staff directory."
+            " Returns their name, department, account status and whether MFA is enrolled.",
+            LookupUserArgs,
+        ),
+        args_model=LookupUserArgs,
+        fn=lookup_user,
+    ),
     "reset_password": Tool(
         spec=_spec(
             "reset_password",

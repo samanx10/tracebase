@@ -21,6 +21,7 @@ import {
 } from "@/lib/models";
 
 const FALLBACK_TOOLS: ToolInfo[] = [
+  { name: "lookup_user", description: "", risk: "low", source: "tracebase" },
   { name: "reset_password", description: "", risk: "high", source: "tracebase" },
   { name: "search_runbooks", description: "", risk: "low", source: "tracebase" },
 ];
@@ -57,7 +58,8 @@ export function ToolPicker({
           <ToolOption key={tool.name} tool={tool} checked={picked.has(tool.name)} onToggle={toggle} />
         ))}
         <p className="text-xs text-muted">
-          <code>reset_password</code> simulates a reset for an @acme.test user. Each request pauses for review here.
+          <code>lookup_user</code> reads a made-up @acme.test directory. <code>reset_password</code> simulates a reset
+          there; each request pauses for review here.
         </p>
       </fieldset>
       <fieldset className="flex flex-col gap-1">
