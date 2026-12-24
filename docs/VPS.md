@@ -166,7 +166,7 @@ deploy/vps/deploy.sh --build         # or build them on this server from the che
 What it does, in order (safe to re-run any time):
 
 1. Checks `.env`: required values present, mode 600, no example hosts, and refuses
-   `EMAIL_LOG_LINKS=true` on a public host.
+   `EMAIL_LOG_ONLY=1` on a public host.
 2. Makes sure the edge proxy runs (installs it if not).
 3. Pulls `${IMAGE_REGISTRY}/tracebase-{api,web,auth-migrate}:${IMAGE_TAG}` and
    `postgres:17-alpine`, or builds them.
@@ -214,8 +214,8 @@ and `deploy/vps/deploy.sh`. The free tier sends 3,000 emails a month.
 
 In production the web app throws instead of pretending to send when Resend isn't
 configured, so a sign-up never silently waits for a link that will never come.
-`EMAIL_LOG_LINKS=true` prints the links to `docker compose -f deploy/vps/compose.yml logs tracebase-web` instead; it exists for
-local smoke tests on `*.localhost`, and **`deploy.sh` refuses it on a public host**:
+`EMAIL_LOG_ONLY=1` prints the links to `docker compose -f deploy/vps/compose.yml logs tracebase-web` instead; it exists for
+local smoke tests on `*.localhost`, and **`deploy.sh` and the web app refuse it on a public host**:
 the confirmation link is what proves a person owns the address. With the links in a log
 instead of the inbox, nobody real receives them, and whoever can read the log can confirm
 an account in anyone's name.

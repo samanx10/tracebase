@@ -29,7 +29,7 @@ Plain `docker compose up` still starts only Postgres, for local development. The
 profile runs Better Auth's migration (`auth-migrate`) and the API's (`migrate`) before
 the servers start. It uses dev-only values and the public development secrets key
 (logged at start); pass `TRACEBASE_SECRETS_KEY` and `BETTER_AUTH_SECRET` (env or
-`--env-file`) to use real ones. With no mail provider, `EMAIL_LOG_LINKS=true` prints
+`--env-file`) to use real ones. With no mail provider, `EMAIL_LOG_ONLY=1` prints
 verification and reset links to `docker compose logs web`; never set it in production.
 
 ### API environment

@@ -88,7 +88,7 @@ Status values:
 | T-L28 | Per-project runtime settings have no UI | W7 extra | **Deferred** | `GET/PUT /settings/runtime` (eval concurrency, queue cap, run retention) is API-only |
 | T-L29 | Rerun takes no `Idempotency-Key` | W7 known gap | **Deferred** | The button disables while pending |
 | T-L30 | Member changes are not in `settings_events` | W8 known gap | **Deferred** | They happen in Better Auth on the web side; a removed member keeps API access up to 15 min |
-| T-L31 | `web/lib/email.ts` still reads `EMAIL_LOG_LINKS`, not Conduit's `EMAIL_LOG_ONLY` | W8 known gap | **Deferred** | Needs the compose line renamed in the same change; `tracked` in the shared-auth lock |
+| T-L31 | `web/lib/email.ts` read `EMAIL_LOG_LINKS`, not Conduit's `EMAIL_LOG_ONLY` | W8 known gap | **Done** | Conduit's file ported; compose, deploy script and docs renamed; `shared` in the lock |
 | T-L32 | Palette eval list reads `/agents/{id}/evals` for up to 5 agents | W8 known gap | **Deferred** | A cross-agent `GET /evals?limit=` would replace it |
 | T-L33 | Fair-claim cap is soft; SSE stream cap is per process | W7 known gaps | **Deferred (accepted)** | |
 | T-L34 | Holds polled with the agent's current Conduit identity; disconnect gets one withdraw attempt | W9 known gaps | **Deferred** | Identity changes are refused while holds are pending (409), so no hold is stranded; storing the connection scope on the approval would allow the change instead |

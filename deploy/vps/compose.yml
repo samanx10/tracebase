@@ -222,8 +222,8 @@ services:
       API_PUBLIC_URL: https://${TRACEBASE_API_HOST:?set TRACEBASE_API_HOST in .env}
       RESEND_API_KEY: ${RESEND_API_KEY:-}
       EMAIL_FROM: ${EMAIL_FROM:-}
-      # Local smoke tests only; deploy.sh refuses it on a public host.
-      EMAIL_LOG_LINKS: ${EMAIL_LOG_LINKS:-false}
+      # Local smoke tests only; deploy.sh and the web app refuse it on a public host.
+      EMAIL_LOG_ONLY: ${EMAIL_LOG_ONLY:-}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
       GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}

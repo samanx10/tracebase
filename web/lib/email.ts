@@ -5,16 +5,22 @@
  * no SDK, just one fetch. Without them, outside production, the message is
  * printed to the dev server log so the whole sign-up flow works locally with
  * no email account. In production a missing provider throws: a silently
- * dropped verification link would lock every new user out. The one exception is
- * EMAIL_LOG_LINKS=true, set only by the local Docker Compose stack (a production
- * build with no mail provider), which prints the message to the container log instead.
+ * dropped verification link would lock every new user out. EMAIL_LOG_ONLY=1
+ * opts a production build back into printing (the local compose stack only:
+ * whoever can read the log can sign in as anyone who signs up).
  *
  * No path-alias imports here, so the node test runner can load this file as is.
  */
 
 export type EmailMessage = { to: string; subject: string; text: string; html: string };
 
-type EmailEnv = { RESEND_API_KEY?: string; EMAIL_FROM?: string; NODE_ENV?: string; EMAIL_LOG_LINKS?: string };
+type EmailEnv = {
+  RESEND_API_KEY?: string;
+  EMAIL_FROM?: string;
+  NODE_ENV?: string;
+  EMAIL_LOG_ONLY?: string;
+  BETTER_AUTH_URL?: string;
+};
 
 const RESEND_URL = "https://api.resend.com/emails";
 
@@ -48,8 +54,19 @@ export async function sendEmail(
     return;
   }
 
-  if (env.NODE_ENV === "production" && env.EMAIL_LOG_LINKS !== "true") {
+  if (env.NODE_ENV === "production" && env.EMAIL_LOG_ONLY !== "1") {
     throw new Error("Email is not configured. Set RESEND_API_KEY and EMAIL_FROM.");
+  }
+  // A logged reset link is an account takeover for whoever reads the log.
+  const origin = env.BETTER_AUTH_URL ?? "";
+  // *.localhost always resolves to this machine (RFC 6761), so a local stack behind
+  // a TLS proxy (https://conduit.localhost) still counts as local.
+  if (
+    env.NODE_ENV === "production" &&
+    /^https:\/\//.test(origin) &&
+    !/^https:\/\/(localhost|127\.0\.0\.1|[a-z0-9.-]+\.localhost)([:/]|$)/i.test(origin)
+  ) {
+    throw new Error("EMAIL_LOG_ONLY is for local use. Set RESEND_API_KEY and EMAIL_FROM to send mail from " + origin);
   }
 
   console.info(`\n[email:dev] to: ${message.to}\n[email:dev] subject: ${message.subject}\n${message.text}\n`);

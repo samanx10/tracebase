@@ -45,8 +45,8 @@ esac
 local_only=false
 case $web_host in *.localhost) local_only=true ;; esac
 
-if [ "$(env_get EMAIL_LOG_LINKS)" = true ] && ! $local_only; then
-  die "EMAIL_LOG_LINKS=true on a public host would let anyone sign up as any address (the link lands in a log, not the inbox). Set RESEND_API_KEY and EMAIL_FROM instead (docs/VPS.md, Email)."
+if [ "$(env_get EMAIL_LOG_ONLY)" = 1 ] && ! $local_only; then
+  die "EMAIL_LOG_ONLY=1 on a public host would let anyone sign up as any address (the link lands in a log, not the inbox). Set RESEND_API_KEY and EMAIL_FROM instead (docs/VPS.md, Email)."
 fi
 if [ -z "$(env_get RESEND_API_KEY)" ] || [ -z "$(env_get EMAIL_FROM)" ]; then
   $local_only || warn "RESEND_API_KEY / EMAIL_FROM are empty: email sign-up and password reset will fail until they are set (demo and OAuth still work)"

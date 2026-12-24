@@ -107,8 +107,6 @@ The files in `scripts/shared-auth.lock` are either `shared` (byte-identical to C
 copy) or `tracked` (they differ on purpose; the note says how). After porting a Conduit
 change, or consciously skipping it, run `scripts/check-shared-auth.sh --update` and commit
 the lock. CI has no Conduit checkout, so it checks only Tracebase's shared copies.
-`web/lib/email.ts` is still `tracked`: it reads `EMAIL_LOG_LINKS`, not Conduit's
-`EMAIL_LOG_ONLY`.
 
 ## Projects, members and roles
 

@@ -77,6 +77,6 @@ Signal-aware shutdown releases blocked jobs. Anonymous API data is isolated by i
 7. Phase 8 leftovers (details in `docs/phase-8/LEFTOVERS.md`): no browser walkthrough of the merged
    UI yet; `joint.yml` not run on GitHub; no `?a=&b=` version diff; per-project runtime settings
    are API-only; rerun has no `Idempotency-Key`; the palette's eval list makes up to 5 calls;
-   `web/lib/email.ts` still differs from Conduit's (`EMAIL_LOG_LINKS`); Conduit's contract
+   Conduit's contract
    fixtures were generated on a scratch merge of Conduit W2, W3 and W9 and must be re-synced
    (`scripts/sync-conduit-contracts.sh`) if Conduit's merged wire format differs.

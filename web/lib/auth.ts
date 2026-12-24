@@ -10,6 +10,7 @@ import {
   RESET_PASSWORD_EXPIRES_IN,
   VERIFY_EMAIL_EXPIRES_IN,
 } from "@/lib/auth-policy";
+import { trackAuthEmail } from "@/lib/auth-email";
 import { checkedAuthSecret } from "@/lib/auth-secret";
 import { clientIpOptions } from "@/lib/client-ip";
 import { db } from "@/lib/db";
@@ -119,15 +120,17 @@ export const auth = betterAuth({
       );
     },
     onExistingUserSignUp: async ({ user }) => {
-      await sendEmail(
-        actionEmail(user.email, {
-          appName: product.name,
-          subject: `Sign-up attempt for your ${product.name} account`,
-          intro: `Someone tried to create a ${product.name} account with this email, which already has one. Nothing changed.`,
-          action: "Sign in",
-          url: `${baseURL}/login`,
-          outro: "If it was you, sign in instead. If you've forgotten your password, reset it from the sign-in page.",
-        }),
+      await trackAuthEmail(
+        sendEmail(
+          actionEmail(user.email, {
+            appName: product.name,
+            subject: `Sign-up attempt for your ${product.name} account`,
+            intro: `Someone tried to create a ${product.name} account with this email, which already has one. Nothing changed.`,
+            action: "Sign in",
+            url: `${baseURL}/login`,
+            outro: "If it was you, sign in instead. If you've forgotten your password, reset it from the sign-in page.",
+          }),
+        ),
       );
     },
   },
@@ -139,15 +142,17 @@ export const auth = betterAuth({
     autoSignInAfterVerification: true,
     expiresIn: VERIFY_EMAIL_EXPIRES_IN,
     sendVerificationEmail: async ({ user, url }) => {
-      await sendEmail(
-        actionEmail(user.email, {
-          appName: product.name,
-          subject: `Confirm your email for ${product.name}`,
-          intro: `Confirm this address to finish creating your ${product.name} account. The link expires in 24 hours.`,
-          action: "Confirm email",
-          url,
-          outro: "If you didn't create an account, ignore this email and nothing will happen.",
-        }),
+      await trackAuthEmail(
+        sendEmail(
+          actionEmail(user.email, {
+            appName: product.name,
+            subject: `Confirm your email for ${product.name}`,
+            intro: `Confirm this address to finish creating your ${product.name} account. The link expires in 24 hours.`,
+            action: "Confirm email",
+            url,
+            outro: "If you didn't create an account, ignore this email and nothing will happen.",
+          }),
+        ),
       );
     },
   },

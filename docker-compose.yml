@@ -99,7 +99,7 @@ services:
       # Where CI reaches the API from this machine (shown in the API token snippet).
       API_PUBLIC_URL: http://localhost:8000
       # No mail provider here: print verification/reset links to `docker compose logs web`.
-      EMAIL_LOG_LINKS: "true"
+      EMAIL_LOG_ONLY: "1"
     ports:
       - "127.0.0.1:3002:8080"
     depends_on:
