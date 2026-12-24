@@ -65,12 +65,13 @@ def test_pending_migrations_can_be_allowed_and_readyz_says_not_ready(
 
 
 def test_readyz_fails_when_the_embedded_worker_stalls(api_db):
-    app = create_app(Settings(database_url=api_db, worker_poll_seconds=0.01))
+    # A long poll, so the claim loop can't tick again and undo the stall set up below.
+    app = create_app(Settings(database_url=api_db, worker_poll_seconds=60))
     with TestClient(app) as c:
         assert c.portal is not None
         c.portal.call(lambda: asyncio.wait_for(app.state.progress.ready.wait(), 2))
         assert c.get("/readyz").json()["checks"]["worker"] == "ok"
-        app.state.worker.last_tick -= 60
+        app.state.worker.last_tick -= 600  # past five missed polls
         res = c.get("/readyz")
         assert res.status_code == 503 and res.json()["checks"]["worker"] == "stalled"
 

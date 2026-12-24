@@ -163,7 +163,7 @@ def test_a_huge_import_is_refused_without_reading_it_all(client):
 def test_deeply_nested_rows_are_row_errors_not_crashes(client):
     agent = setup(client)
     lines = [
-        '{"input": ' + "[" * 20_000 + "]" * 20_000 + "}",  # past the parser's recursion limit
+        '{"input": ' + "[" * 20_000 + "]" * 20_000 + "}",  # past most parsers' recursion limit
         json.dumps({"input": {"a": json.loads("[" * 100 + "]" * 100)}}),  # parses, too deep
         json.dumps({"input": "fine", "expected_category": "network"}),
         "\r\n",
@@ -172,7 +172,10 @@ def test_deeply_nested_rows_are_row_errors_not_crashes(client):
     res = import_cases(client, agent["id"], format="jsonl", content="\n".join(lines))
     assert res.status_code == 200, res.text
     errors = {r["row"]: r["error"] for r in res.json()["report"] if not r["ok"]}
-    assert errors == {1: "not JSON (nested too deeply)", 2: "nested more than 64 levels deep"}
+    # How deep json.loads goes before RecursionError depends on the Python build; a row it
+    # does parse is refused by our own depth check instead.
+    assert errors.pop(1) in ("not JSON (nested too deeply)", "nested more than 64 levels deep")
+    assert errors == {2: "nested more than 64 levels deep"}
     assert res.json()["created"] == 2
     content = csv_text(
         [
@@ -186,7 +189,11 @@ def test_deeply_nested_rows_are_row_errors_not_crashes(client):
     res = import_cases(client, agent["id"], format="csv", content=content)
     assert res.status_code == 200, res.text
     (row,) = res.json()["report"]
-    assert not row["ok"] and "expectations" in row["error"]
+    assert not row["ok"]
+    assert row["error"] in (
+        "expectations must be a JSON object",
+        "nested more than 64 levels deep",
+    )
 
 
 def test_export_then_import_round_trips(client):
