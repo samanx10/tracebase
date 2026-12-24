@@ -1,38 +1,25 @@
 import { Dither } from "@/components/landing/Dither";
 import { Section, SectionHeading } from "@/components/landing/Section";
 import { Terminal, type TermLine } from "@/components/landing/Terminal";
-import { sampleVerdict } from "@/lib/sample-gate";
+import { cliFailedCase, cliReasons, cliStats, cliSummary, cliVerdict, sampleVerdict } from "@/lib/sample-gate";
+import { sampleTrace } from "@/lib/sample-trace";
 
-/** "Mean cost per run, v6" → "v6 cost", "Allowed increase" → "limit": CLI-sized labels. */
-function shortLabel(label: string): string {
-  const version = label.match(/v\d+$/)?.[0];
-  if (/mean cost/i.test(label) && version) return `${version} cost`;
-  if (/allowed increase/i.test(label)) return "limit";
-  return label.toLowerCase();
-}
-
-/** CLI transcript of the sample verdict, built from the same data as the hero window. */
+/** What `tracebase gate --explain` prints for the sample verdict (cli/tracebase_cli.py). */
 function gateTranscript(): TermLine[] {
-  const { status, candidate, baseline, casesPassed, casesTotal, trials, reasons } = sampleVerdict;
-  const lines: TermLine[] = [
+  const { candidate, baseline } = sampleVerdict;
+  return [
     { kind: "cmd", text: `tracebase gate --explain ${candidate}` },
-    { kind: "out", text: `gate      it-triage  ${candidate} vs ${baseline} (live)`, tone: "muted" },
-    { kind: "out", text: `cases     ${casesPassed}/${casesTotal} passed · ${trials} trials each`, tone: "muted" },
+    { kind: "out", text: `gate      ${sampleTrace.agentSlug}  ${candidate} vs ${baseline} (baseline)`, tone: "muted" },
+    ...cliStats.map((text): TermLine => ({ kind: "out", text, tone: "muted" })),
     { kind: "gap" },
+    ...cliReasons.map((reason, i): TermLine => ({ kind: "out", text: `FAIL  ${i + 1}  ${reason}`, tone: "fail" })),
+    { kind: "out", text: `      -  ${cliSummary}`, tone: "dim" },
+    { kind: "gap" },
+    { kind: "out", text: "failed cases", tone: "dim" },
+    { kind: "out", text: `  ${cliFailedCase}`, tone: "muted" },
+    { kind: "gap" },
+    { kind: "out", text: cliVerdict, tone: "fg" },
   ];
-  reasons.forEach((reason, index) => {
-    const detail = reason.detail.map((part) => (typeof part === "string" ? part : part.value)).join("");
-    lines.push({ kind: "out", text: `${status}  ${index + 1}  ${reason.title.toLowerCase()}`, tone: "fail" });
-    lines.push({ kind: "out", text: `         ${detail}`, tone: "fg" });
-    // Evidence as short "label value" pairs, two per line, so nothing scrolls sideways.
-    const pairs = reason.evidence.map((e) => `${shortLabel(e.label)} ${e.value}`);
-    for (let i = 0; i < pairs.length; i += 2) {
-      lines.push({ kind: "out", text: `         ${pairs.slice(i, i + 2).join("  ·  ")}`, tone: "dim" });
-    }
-  });
-  lines.push({ kind: "gap" });
-  lines.push({ kind: "out", text: `verdict   ${status} · ${candidate} blocked · ${baseline} stays live`, tone: "fg" });
-  return lines;
 }
 
 /** The gate, close up: the CLI's verdict beside a dithered gate of light. */

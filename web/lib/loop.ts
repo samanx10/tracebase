@@ -1,7 +1,7 @@
 // The release loop. Each step names the artifact it leaves behind, taken from
 // the illustrative sample run (see sample-trace.ts and sample-gate.ts).
 import { formatDuration, formatUsd } from "./format";
-import { regressedCaseId, sampleVerdict } from "./sample-gate";
+import { cliReasons, regressedCaseId, sampleVerdict } from "./sample-gate";
 import { rootSpan, sampleTrace } from "./sample-trace";
 
 export type LoopStepId = "trace" | "save" | "version" | "evals" | "gate" | "release";
@@ -49,7 +49,7 @@ export const loopSteps: LoopStep[] = [
     verb: "Gate",
     line: "One verdict, PASS or FAIL, with the reasons in the order they block.",
     artifact: `gate ${sampleVerdict.candidate}`,
-    detail: `${sampleVerdict.reasons.length} reasons`,
+    detail: `${cliReasons.length} reasons`,
   },
   {
     id: "release",

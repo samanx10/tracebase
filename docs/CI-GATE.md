@@ -26,6 +26,11 @@ refused (401) once it is revoked or expired. Its requests are recorded with the 
 Also note the agent's id (`agt_...`, in its page URL) and your API's address
 (`TRACEBASE_API_URL`, for example `https://api.tracebase.example`).
 
+**Already saved the version in the app?** The [`tracebase` command](../cli/README.md) is
+enough: `tracebase eval it-triage@v7` evaluates it against live and exits 0 when the gate
+passes, 1 when it blocks. The rest of this page also creates the version from files in
+the pull request.
+
 ## 2. Keep the prompt in the repo
 
 The example reads the system prompt from `agents/triage/prompt.md` and the rest of the

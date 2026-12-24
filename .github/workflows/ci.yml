@@ -67,6 +67,11 @@ jobs:
         run: uv run pyright
       - name: Tests (real Postgres)
         run: uv run pytest -q
+      - name: The tracebase command (tested above) lints, builds and starts
+        run: |
+          uv run ruff check ../cli
+          uv run ruff format --check ../cli
+          uv tool run --from ../cli tracebase --version
 
   web:
     runs-on: ubuntu-latest

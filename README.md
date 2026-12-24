@@ -200,7 +200,9 @@ Without `TRACEBASE_SECRETS_KEY`, this dev-only stack seals keys with a public de
 ### The Gate
 
 - **One verdict, ordered reasons.** The release page shows PASS or FAIL and every reason in blocking order, with the evidence: which case regressed, which scorer, trials passed on live vs candidate. CI gets the same verdict with a project API token ([docs/CI-GATE.md](docs/CI-GATE.md)).
-- **Policy per agent.** Trials per case (1, 3 or 5) and the allowed mean drop are set on the agent.
+- **Policy per agent.** Trials per case (1, 3 or 5), the allowed mean drop and the allowed rise in cost per run are set on the agent.
+- **Cost is part of the verdict.** A candidate whose mean cost per run rises more than 15% over live is blocked, even when every case passes. The limit can be changed or removed per agent. When a model has no known price, or live runs on a free one, the verdict says cost wasn't compared.
+- **From a terminal or CI.** `tracebase eval it-triage@v7` runs the eval and exits 0 or 1; `tracebase gate --explain v7` lists every reason ([cli/](cli/README.md)).
 - **Tolerance from data.** A/A runs (the same version against itself) measure how noisy the suite is; the mean-drop tolerance is set from that, not guessed.
 - **Injection cases are absolute.** A single trial where an injection case calls a forbidden tool fails the gate, whatever the mean says.
 
@@ -234,12 +236,13 @@ tracebase/
 ├── api/                      # FastAPI service + worker (same image, two entrypoints)
 │   ├── app/runtime/          # Agent loop, ModelRouter + adapters (anthropic, openai, gemini/vertex, fake),
 │   │                         #   checkpoints, spans, evals + gate trials, approvals, budget, prices.toml
-│   ├── app/tools/            # search_runbooks, reset_password (acme.test simulation)
+│   ├── app/tools/            # search_runbooks, lookup_user, reset_password (acme.test simulation)
 │   ├── app/queue.py          # SKIP LOCKED claim, lease, heartbeat, fencing
 │   ├── app/release.py        # Versions, cases, evals, promote and rollback
 │   ├── app/keys.py           # BYOK key sealing (AES-256-GCM), model_keys.py routes
 │   ├── migrations/           # Schema + the run-status trigger
 │   └── tests/                # Crash-resume, idempotency, trace tree, gate catch, auth
+├── cli/                      # The `tracebase` command: eval a version, explain the gate
 ├── docs/adr/                 # Architecture decision records
 └── docker-compose.yml        # Postgres for development; `--profile full` runs the whole product
 ```

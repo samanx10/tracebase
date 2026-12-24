@@ -17,8 +17,8 @@ const tones = {
 
 /**
  * A terminal window: title bar with the session name, then mono output.
- * Built for real CLI transcripts, so output keeps its columns (whitespace-pre)
- * from sm up; on phones lines wrap instead of scrolling sideways.
+ * Built for real CLI transcripts, so output keeps its columns; a line too long for the
+ * window wraps under its text instead of scrolling sideways.
  */
 export function Terminal({
   title,
@@ -42,7 +42,7 @@ export function Terminal({
         <span className="font-mono text-2xs text-dim">{title}</span>
         {meta ? <span className="ml-auto font-mono text-2xs text-dim">{meta}</span> : null}
       </figcaption>
-      <pre className="px-4 py-4 font-mono text-[0.75rem] leading-[1.35rem] max-sm:break-words max-sm:whitespace-pre-wrap sm:px-5 sm:text-[0.8125rem] sm:leading-6">
+      <pre className="px-4 py-4 font-mono text-[0.75rem] leading-[1.35rem] break-words whitespace-pre-wrap sm:px-5 sm:text-[0.8125rem] sm:leading-6">
         {lines.map((line, i) => {
           if (line.kind === "gap") return <span key={i} className="block h-3" />;
           if (line.kind === "cmd") {
@@ -54,7 +54,7 @@ export function Terminal({
             );
           }
           return (
-            <span key={i} className={`block ${tones[line.tone ?? "muted"]}`}>
+            <span key={i} className={`block pl-[9ch] -indent-[9ch] ${tones[line.tone ?? "muted"]}`}>
               {line.text}
             </span>
           );

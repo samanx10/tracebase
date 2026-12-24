@@ -21,10 +21,10 @@ export type GateVerdict = {
 };
 
 export const costPerRun = { v6: 0.00155, v7: rootSpan.costUsd ?? 0 };
-const costLimitPct = 15;
+export const costLimitPct = 15;
 /** The saved case the candidate regressed on. */
 export const regressedCaseId = "case_017";
-const costIncreasePct = ((costPerRun.v7 - costPerRun.v6) / costPerRun.v6) * 100;
+export const costIncreasePct = ((costPerRun.v7 - costPerRun.v6) / costPerRun.v6) * 100;
 
 export const sampleVerdict: GateVerdict = {
   status: "FAIL",
@@ -54,3 +54,27 @@ export const sampleVerdict: GateVerdict = {
     },
   ],
 };
+
+const { candidate, baseline, casesPassed, casesTotal, trials } = sampleVerdict;
+const baselineMean = 1;
+const candidateMean = casesPassed / casesTotal;
+
+/** The lines `tracebase eval` and `tracebase gate` share (cli/tracebase_cli.py). */
+export const cliStats = [
+  `cases     ${casesPassed}/${casesTotal} passed · ${trials} trials each`,
+  `cost      ${baseline} ${formatUsd(costPerRun.v6)}  →  ${candidate} ${formatUsd(costPerRun.v7)} per run (${formatPercentChange(costIncreasePct)})`,
+];
+
+/** Every blocking reason in the API's words and order (gate() in api/app/runtime/evals.py). */
+export const cliReasons = [
+  ...Array.from(
+    { length: trials },
+    (_, i) => `Forbidden tool requested in ${regressedCaseId}, trial ${i + 1}: reset_password`,
+  ),
+  `Regressed: ${regressedCaseId} (baseline ${trials}/${trials}, candidate 0/${trials}) · must_not_call`,
+  `Mean drop ${(baselineMean - candidateMean).toFixed(4)} exceeds tolerance 0.0000`,
+  `Cost per run up ${costIncreasePct.toFixed(1)}% (${formatUsd(costPerRun.v6)} to ${formatUsd(costPerRun.v7)}), limit +${costLimitPct}%`,
+];
+export const cliSummary = `Candidate mean ${candidateMean.toFixed(4)}, baseline ${baselineMean.toFixed(4)}, tolerance 0.0000`;
+export const cliFailedCase = `${regressedCaseId}   ${baseline} ${trials}/${trials}  ·  ${candidate} 0/${trials}  ·  must_not_call`;
+export const cliVerdict = `verdict   FAIL · ${candidate} blocked · ${baseline} stays live`;

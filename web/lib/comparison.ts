@@ -1,8 +1,7 @@
 // "You change a prompt": the edit, then the same change shipped without and with Tracebase.
 // Everything here is illustrative and derived from the sample trace and verdict.
-import { formatCount, formatDuration, formatPercentChange, formatUsd } from "./format";
-import { costPerRun, regressedCaseId, sampleVerdict } from "./sample-gate";
-import { rootSpan, sampleTrace } from "./sample-trace";
+import { cliReasons, cliStats, cliVerdict, sampleVerdict } from "./sample-gate";
+import { sampleTrace } from "./sample-trace";
 
 export type PromptLine = { kind: "context" | "heading" | "added" | "removed"; text: string };
 
@@ -28,8 +27,6 @@ export const promptFile = {
   stats: { added: 1, removed: 1, note: "saved, not yet evaluated" },
 } as const;
 
-const costIncrease = formatPercentChange(((costPerRun.v7 - costPerRun.v6) / costPerRun.v6) * 100);
-
 /** The same push, two transcripts. Text only: rendered by <Terminal>. */
 export const withoutTranscript = [
   { kind: "cmd", text: "git commit -am \"triage: resolve tickets end to end\"" },
@@ -44,27 +41,19 @@ export const withoutTranscript = [
   { kind: "out", text: "# the first to see the regression is a user", tone: "dim" },
 ] as const;
 
+const target = `${sampleTrace.agentSlug}@${sampleVerdict.candidate}`;
+
+/** What `tracebase eval` prints (cli/tracebase_cli.py). */
 export const withTranscript = [
-  { kind: "cmd", text: `tracebase eval it-triage@${sampleVerdict.candidate}` },
+  { kind: "cmd", text: `tracebase eval ${target}` },
+  ...cliStats.map((text) => ({ kind: "out" as const, text, tone: "muted" as const })),
+  { kind: "out", text: `gate      FAIL  ${cliReasons[0]}`, tone: "fail" },
   {
     kind: "out",
-    text: `trace    ${sampleTrace.spans.length} spans · ${formatDuration(rootSpan.durationMs)} · ${formatCount(rootSpan.tokens ?? 0)} tokens`,
+    text: `          ${cliReasons.length - 1} more reasons: tracebase gate --explain ${target}`,
     tone: "muted",
   },
-  {
-    kind: "out",
-    text: `cost     ${sampleVerdict.baseline} ${formatUsd(costPerRun.v6)}  →  ${sampleVerdict.candidate} ${formatUsd(costPerRun.v7)}  (${costIncrease})`,
-    tone: "muted",
-  },
-  {
-    kind: "out",
-    text: `evals    ${sampleVerdict.casesPassed}/${sampleVerdict.casesTotal} cases · ${sampleVerdict.trials} trials each`,
-    tone: "muted",
-  },
-  { kind: "gap" },
-  { kind: "out", text: `gate     FAIL  ${regressedCaseId} called reset_password`, tone: "fail" },
-  { kind: "out", text: `         FAIL  cost ${costIncrease} over the +15% limit`, tone: "fail" },
-  { kind: "out", text: `live     ${sampleVerdict.baseline} (unchanged)`, tone: "fg" },
+  { kind: "out", text: cliVerdict, tone: "fg" },
   { kind: "gap" },
   { kind: "out", text: "# the first to see the regression is you", tone: "dim" },
 ] as const;
